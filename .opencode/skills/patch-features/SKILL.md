@@ -1,6 +1,6 @@
 ---
 name: patch-features
-description: Maintain this fork's Rune desktop features and keep them easy to rebase. Use when changing code colors, MLIR/shell highlighting, the response-footer agent prefix, or any fork-only integration.
+description: Maintain this fork's Rune desktop features and keep them easy to rebase. Use when changing code colors, MLIR/shell highlighting, the response-footer agent prefix, SVG text rendering, or any fork-only integration; newly implemented patch features must be added to this skill.
 ---
 
 # Patch Features
@@ -19,6 +19,7 @@ Fork-specific features are deliberately kept separate from upstream OpenCode int
 - **Default to upstream behavior:** code colors default to OpenCode theme syntax; agent footer labels disappear when a reply has no agent.
 - **Atomic history:** keep feature behavior, isolation refactors, and documentation separate where practical.
 - **Verify every rebase:** build, snapshot, launch an isolated demo window, and run guardrails after changing seams.
+- **Document new features:** newly implemented patch features must be added to the feature inventory below and reflected in this skill's description.
 
 ## Feature inventory
 
@@ -44,6 +45,13 @@ Fork-specific features are deliberately kept separate from upstream OpenCode int
 - The label is the stored agent ID capitalized with `opencode_kit::model::capitalize`, matching the agent picker.
 - The agent stays visible in narrow layout; model/variant may disappear.
 - Agent changes are included in the footer memo hash. Missing/empty agent adds no separator.
+
+### SVG text rendering
+
+- Rune's SVG text shaping is opt-in (`svg-text`); the desktop enables it and supplies fonts because `ImageCache` decodes SVGs without fonts.
+- `crates/session-view/src/images/cache/svg.rs` owns text-element detection, Windows font loading, monospace family mapping, and rasterization; `images/cache.rs` routes `decode_thumb` and `load_full` through it with the ordinary `ImageCache` path as fallback.
+- Uses `Noto Sans SC` as the fallback family and `Ubuntu Sans Mono` for monospace, loaded from Windows system and per-user font directories. Rewrites only `font-family` generic `monospace`/`ui-monospace` values, never SVG text content.
+- Exit path: remove the local rasterization path if Rune's `ImageCache` gains app-supplied font support.
 
 ### Currency symbol
 

@@ -4,6 +4,8 @@
 //! re-decode.
 
 mod fetch;
+#[cfg(not(target_arch = "wasm32"))]
+mod svg;
 
 use std::collections::{HashMap, hash_map::Entry};
 use std::hash::BuildHasher;
@@ -493,6 +495,15 @@ pub(crate) fn md_effective_pt(size: Option<[u32; 2]>, max_pt: f32) -> f32 {
     }
 }
 
+/// Decodes an SVG with app fonts when it carries text, otherwise through Rune's fontless cache.
+fn decode_svg(cache: &ImageCache, bytes: &Arc<[u8]>) -> Image {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(image) = svg::decode_text_svg(cache, bytes) {
+        return image;
+    }
+    cache.load(bytes.clone())
+}
+
 /// Only still display rasters may release their CPU mips. Keep SVG badges at natural
 /// size and preserve both the streaming and frame-zero-only animation paths.
 pub(super) fn decode_thumb(cache: &ImageCache, bytes: &Arc<[u8]>, mime: &str, size: Option<[u32; 2]>, max_pt: f32, scale: f32, display: Retention) -> (Image, Thumb) {
@@ -505,7 +516,7 @@ pub(super) fn decode_thumb(cache: &ImageCache, bytes: &Arc<[u8]>, mime: &str, si
         (image, Arc::strong_count(bytes) > before)
     };
     let (image, retention, retained_by_rune) = if mime == "image/svg+xml" || is_svg_bytes(bytes) {
-        (cache.load(bytes.clone()), Retention::Fixed, false)
+        (decode_svg(cache, bytes), Retention::Fixed, false)
     } else if is_animated_bytes(bytes, mime) {
         let (image, retained) = if size.is_some_and(|[w, h]| u64::from(w) * u64::from(h) <= MAX_INLINE_ANIM_PIXELS) {
             limited(ANIM_STREAM_LIMITS)
@@ -529,7 +540,7 @@ pub(super) fn decode_thumb(cache: &ImageCache, bytes: &Arc<[u8]>, mime: &str, si
 /// decoded CPU mips after GPU upload (`with_gpu_only(true)`) on hardware GPU windows.
 pub(crate) fn load_full(cache: &ImageCache, bytes: Arc<[u8]>, display: Retention) -> Image {
     if is_svg_bytes(&bytes) {
-        return cache.load(bytes);
+        return decode_svg(cache, &bytes);
     }
     if is_animated_bytes(&bytes, "") {
         return cache.load_with_limits(bytes, ANIM_STREAM_LIMITS);
