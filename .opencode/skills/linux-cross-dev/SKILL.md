@@ -9,6 +9,8 @@ Cross-compile `packages/desktop` for Windows from Linux/WSL inside Podman, then 
 
 ## Workflow
 
+Because this codebase is large, delegate all code exploration to subagents. When assigning a follow-up task, prefer a subagent whose existing context is relevant.
+
 Use the committed files as the source of truth; do not set up a separate Windows Rust/MSVC toolchain or edit `packages/desktop/.cargo/config.toml`:
 
 - `docker/Dockerfile` — Ubuntu cross image with Rust, clang/lld, Zig and cargo-xwin
