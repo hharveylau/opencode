@@ -1,0 +1,84 @@
+---
+name: patch-features
+description: Maintain this fork's Rune desktop features and keep them easy to rebase. Use when changing code colors, MLIR/shell highlighting, the response-footer agent prefix, or any fork-only integration.
+---
+
+# Patch Features
+
+Fork-specific features are deliberately kept separate from upstream OpenCode internals. The goal is a small, predictable rebase surface, not an upstream-style implementation.
+
+## Approach and principles
+
+- **Fork-first ownership:** feature behavior lives in named `patch_features` modules. Core files contain only adapter calls and memo inputs.
+- **Adapters over edits:** never put palettes, lexer rules, footer-label rules, or preference serialization in upstream-owned control flow.
+- **Minimal, reviewable seams:** prefer one call over changing core control flow. Do not reformat or refactor unrelated core files.
+- **One source of truth:** speed-scheme IDs, exact color values, MLIR role mapping, footer formatting, and settings keys live in fork modules and are described here.
+- **Explicit divergence:** this fork intentionally keeps MLIR highlighting local instead of waiting for Rune upstream support. Record behavior changes and exit paths here.
+- **Rebase-oriented change:** identify affected seam files before editing. A new integration point must be added to the map below and kept as small as possible.
+- **Behavior-preserving isolation:** moving fork code must not alter rendering, persistence, cache invalidation, or interaction behavior unless documented here.
+- **Default to upstream behavior:** code colors default to OpenCode theme syntax; agent footer labels disappear when a reply has no agent.
+- **Atomic history:** keep feature behavior, isolation refactors, and documentation separate where practical.
+- **Verify every rebase:** build, snapshot, launch an isolated demo window, and run guardrails after changing seams.
+
+## Feature inventory
+
+### Markdown code colors
+
+- Five global schemes: OpenCode, GitHub Light, GitHub Dark, Solarized Light, Solarized Dark.
+- Every Markdown code toolbar has a **Code colors** picker. Changing one changes all blocks.
+- Fixed palettes are copied exactly from `/home/harvey/opencode-web-monkeypatch/opencode-web-hud.user.js` (`HL_SHELL_TOKENS` order: primitive, string, constant, variable, keyword, type, comment, operator, property, punctuation), not chosen visually.
+- Fixed schemes override code background, foreground, syntax colors, and toolbar fade background. OpenCode keeps active appearance-theme syntax colors.
+- The preference is local to the Rune app (`codeColors` in Rune settings), not shared Desktop settings.
+- Selection must invalidate row/code-frame memos and synchronize across windows, without re-lexing tokens.
+
+### MLIR and shell highlighting
+
+- Shell fences use Rune's built-in shell lexer with syntax spans preserved; `.shell_code` must not be restored because it drops token colors.
+- MLIR uses the local scanner in `opencode_ui::patch_features` and the official LLVM MLIR scope mapping (comments, strings/escapes, constants, functions/operations, types, keywords, variables, punctuation).
+- The local highlighter delegates all other languages to `Highlighter::builtin()`.
+- **Known tradeoff:** using a custom highlighter disables Rune's built-in streaming/incremental path and some code-card memo shortcuts. If Rune adds MLIR upstream, move the scanner there and remove the local wrapper.
+
+### Response-footer agent prefix
+
+- The footer uses the agent on the reply step, bounded to the current turn: `Explain · model · duration · tok/s`.
+- The label is the stored agent ID capitalized with `opencode_kit::model::capitalize`, matching the agent picker.
+- The agent stays visible in narrow layout; model/variant may disappear.
+- Agent changes are included in the footer memo hash. Missing/empty agent adds no separator.
+
+## Discover ownership and seams
+
+Do not store a static file list here. Derive it from the contiguous fork commit range by comparing author email with the latest commit:
+
+```sh
+me=$(git log -1 --format=%ae HEAD)
+base=$(git log --format='%H%x09%ae' HEAD |
+  awk -F '\t' -v me="$me" '$2 != me { print $1; exit }')
+git diff --name-status "$base"...HEAD
+```
+
+The first commit whose author email differs from `HEAD` is the upstream commit immediately before the fork's patch commits. Do not use `origin/dev` or `merge-base`; the remote points to the fork repository and can move independently.
+
+For uncommitted work, compare the working tree with the same base:
+
+```sh
+git diff --name-status "$base"
+```
+
+Regenerate this list after every rebase. Files named `patch_features.rs` are fork-owned implementation; all other changed files are upstream files containing fork seams and are the expected conflict surface.
+
+## Rebase checklist
+
+1. Preserve fork commits and inspect the new upstream versions of every core seam file before resolving conflicts.
+2. Reapply the one-call seams; move detail back into `patch_features` modules instead of expanding core edits.
+3. Check renamed/moved Rune types: `SyntaxTheme`, `Highlighter`, `Pal`, `MarkdownStyle`, `TimelineHost`, `Settings`, and `App::change_settings`.
+4. Reconfirm code-frame keys, row look stamps, footer signatures, and settings synchronization still include fork values.
+5. Update this file whenever a seam, behavior, or invariant changes.
+
+## Verification
+
+- Build through the committed cross-build Makefile; do not invoke Cargo directly in the container (it bypasses the cross-build environment).
+- Run the headless session snapshot.
+- Launch an isolated interactive fixture window (`--dirs-root` plus `--fixture` and `--scene`) for the user; snapshots cannot show hover-only toolbars, popups, or footers.
+- Check all five schemes, copy/wrap behavior, persistence, MLIR/shell token colors, footer prefixes, agent changes, and narrow layout.
+- Run desktop guardrails. This workspace has no automated tests; stories/fixtures and visual verification are the checks.
+- Build a release thin app (`opencode-desktop-library` DLL plus `opencode-desktop-thin` EXE) only after verification passes.
