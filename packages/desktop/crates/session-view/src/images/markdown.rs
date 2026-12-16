@@ -20,7 +20,7 @@ use super::FullLoad;
 #[cfg(target_arch = "wasm32")]
 use super::budget::VisibilityMode;
 use super::budget::{self, GLOBAL_MD_BYTES_BUDGET, GLOBAL_MD_PIXEL_BUDGET, MD_BYTES_BUDGET, MD_PIXEL_BUDGET, PeerScope, Residency, ResidencyClock};
-use super::cache::{FAVICON_MAX_PT, MD_MAX_PT, Retention, Thumb, decode_thumb, dimensions, display_scale, load_full, md_effective_pt};
+use super::cache::{FAVICON_MAX_PT, MD_MAX_PT, Retention, Thumb, decode_thumb, dimensions, display_scale, is_svg_bytes, load_full, md_effective_pt};
 /// Maximum simultaneous markdown image fetch+decode worker tasks (bounds peak RAM).
 const MAX_READERS: usize = 4;
 
@@ -97,7 +97,7 @@ struct Fetches {
 /// copy before it connects, so images wait for the host's waker and fetches; the worker starts
 /// with the first image asked for, and a new fetch (a reconnect, another server) or waker
 /// starts a new one, the old one finishing what it was asked first.
-type ReadWork = (Source, f32, f32, Retention);
+type ReadWork = (Source, f32, f32, Retention, bool, u64);
 type ReadPool = Arc<Mutex<(VecDeque<ReadWork>, usize)>>;
 
 enum Enqueue {
@@ -149,7 +149,7 @@ struct Landed {
     thumb: Thumb,
 }
 
-type FetchedEntry = (Source, Result<Landed, String>);
+type FetchedEntry = (Source, u64, Result<Landed, String>);
 
 /// The pictures markdown in replies shows, shared by every reply's view (`Rc`, so a view's
 /// closures can hold it).
@@ -157,6 +157,10 @@ pub struct MdStore {
     id: u64,
     clock: ResidencyClock,
     display: Cell<Retention>,
+    /// Effective dark appearance the cached SVGs were rasterized for.
+    dark: Cell<bool>,
+    /// Bumped on appearance changes so in-flight worker results for an older palette are dropped.
+    appearance_epoch: Cell<u64>,
     #[cfg(target_arch = "wasm32")]
     visibility: Cell<VisibilityMode>,
     #[cfg(target_arch = "wasm32")]
@@ -178,6 +182,8 @@ impl Default for MdStore {
             id: budget::next_store_id(),
             clock: ResidencyClock::default(),
             display: Cell::new(Retention::seeded()),
+            dark: Cell::new(crate::style::dark()),
+            appearance_epoch: Cell::new(0),
             #[cfg(target_arch = "wasm32")]
             visibility: Cell::new(VisibilityMode::Visible),
             #[cfg(target_arch = "wasm32")]
@@ -268,12 +274,36 @@ impl MdStore {
     }
 
     pub(super) fn begin_frame(&self) {
+        self.sync_appearance();
         match crate::style::render_tier() {
             Some(_) => self.display.set(Retention::current()),
             None if crate::style::permanent_cpu_canvas() => self.display.set(Retention::Cpu),
             None => {}
         }
         self.clock.begin_frame();
+    }
+
+    /// Drops decoded SVG slots and in-flight SVG work when the window's effective appearance
+    /// changes. Held bytes stay cached; the next ask re-decodes with the new palette.
+    pub(super) fn set_dark(&self, dark: bool) -> bool {
+        if self.dark.replace(dark) == dark {
+            return false;
+        }
+        self.appearance_epoch.set(self.appearance_epoch.get().wrapping_add(1));
+        let mut slots = self.slots.borrow_mut();
+        slots.retain(|_, slot| !matches!(slot, Slot::Fetching));
+        for slot in slots.values_mut() {
+            if matches!(slot, Slot::Decoding { bytes, .. } if is_svg_bytes(bytes)) {
+                let _ = slot.demote();
+            }
+        }
+        self.version.fetch_add(1, Ordering::AcqRel);
+        self.landed.store(true, Ordering::Release);
+        true
+    }
+
+    fn sync_appearance(&self) -> bool {
+        self.set_dark(crate::style::dark())
     }
 
     fn display_retention(&self) -> Retention {
@@ -296,7 +326,8 @@ impl MdStore {
             Slot::Decoding { bytes, .. } | Slot::Held { bytes, .. } => bytes.clone(),
         };
         let display = self.display_retention();
-        Some(self.cache().map_or(FullLoad::Unavailable, |c| FullLoad::Image(load_full(&c, bytes, display))))
+        let dark = self.dark.get();
+        Some(self.cache().map_or(FullLoad::Unavailable, |c| FullLoad::Image(load_full(&c, bytes, display, dark))))
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -307,6 +338,7 @@ impl MdStore {
     pub(crate) fn full_load(&self, directory: Option<&str>, src: &str) -> FullLoad {
         #[cfg(target_arch = "wasm32")]
         if self.is_hidden() { return FullLoad::Fetching; }
+        self.sync_appearance();
         let _ = self.land_no_trim();
         let Some(source) = image_source(directory, src) else { return FullLoad::Unavailable };
         if let Some(hit) = self.load_from_slot(&source) {
@@ -395,6 +427,8 @@ impl MdStore {
     fn get(&self, source: Source, max_pt: f32) -> Option<Image> {
         #[cfg(target_arch = "wasm32")]
         if self.is_hidden() { return None; }
+        self.sync_appearance();
+        let dark = self.dark.get();
         self.land();
         let now = self.clock.next_tick();
         let cur_frame = self.clock.protect_frame().unwrap_or(0);
@@ -413,7 +447,7 @@ impl MdStore {
             let scale = display_scale();
             let eff_pt = md_effective_pt(size, max_pt);
             let cache = self.cache()?;
-            let (image, thumb) = decode_thumb(&cache, &bytes, source_mime(&source), size, eff_pt, scale, display);
+            let (image, thumb) = decode_thumb(&cache, &bytes, source_mime(&source), size, eff_pt, scale, display, dark);
             self.slots.borrow_mut().insert(source.clone(), Slot::Decoding { image: image.clone(), bytes, size, thumb, last_used: now, last_frame: cur_frame, live });
             self.trim_with_global(MD_PIXEL_BUDGET, MD_BYTES_BUDGET, Some(&source), GLOBAL_MD_PIXEL_BUDGET, GLOBAL_MD_BYTES_BUDGET, true, PeerScope::ParkedThenActive, false);
             return Some(image);
@@ -441,7 +475,11 @@ impl MdStore {
         let now = self.clock.next_tick();
         let cur_frame = self.clock.protect_frame().unwrap_or(0);
         let mut last = None;
-        for (source, read) in fetched {
+        let epoch = self.appearance_epoch.get();
+        for (source, read_epoch, read) in fetched {
+            if read_epoch != epoch {
+                continue;
+            }
             let slot = match read {
                 Ok(l) => Slot::Decoding { image: l.image, bytes: l.bytes, size: l.size, thumb: l.thumb, last_used: now, last_frame: cur_frame, live: Arc::new(()) },
                 Err(reason) => Slot::Failed(reason),
@@ -504,8 +542,9 @@ impl MdStore {
         }
         let Some(cache) = self.cache() else { return Enqueue::Unready };
         let key_for_rollback = source.clone();
+        let (dark, epoch) = (self.dark.get(), self.appearance_epoch.get());
         let mut p = pool.lock().unwrap_or_else(|e| e.into_inner());
-        p.0.push_back((source, max_pt, scale, display));
+        p.0.push_back((source, max_pt, scale, display, dark, epoch));
         if p.1 >= MAX_READERS {
             return Enqueue::Queued;
         }
@@ -529,7 +568,7 @@ impl MdStore {
                         }
                     }
                 };
-                let (source, max_pt, scale, display) = next;
+                let (source, max_pt, scale, display, dark, epoch) = next;
                 #[cfg(target_arch = "wasm32")]
                 if *worker_vis.lock().unwrap_or_else(|e| e.into_inner()) == VisibilityMode::Hidden { continue; }
                 let bytes = match &source {
@@ -542,10 +581,10 @@ impl MdStore {
                     let bytes: Arc<[u8]> = bytes.into();
                     let size = dimensions(&bytes);
                     let eff_pt = md_effective_pt(size, max_pt);
-                    let (image, thumb) = decode_thumb(&cache, &bytes, source_mime(&source), size, eff_pt, scale, display);
+                    let (image, thumb) = decode_thumb(&cache, &bytes, source_mime(&source), size, eff_pt, scale, display, dark);
                     Landed { image, bytes, size, thumb }
                 });
-                fetched.lock().unwrap_or_else(|e| e.into_inner()).push((source, read));
+                fetched.lock().unwrap_or_else(|e| e.into_inner()).push((source, epoch, read));
                 notify_landed(&version, &landed, Some(&waker));
             }
         })

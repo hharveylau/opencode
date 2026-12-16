@@ -106,6 +106,8 @@ pub struct Viewing {
     pub(crate) name: String,
     /// Full-resolution image promotion state (shows thumbnail until full decode lands).
     pub(crate) resolution: Resolution,
+    /// Effective dark appearance used for this full-resolution raster.
+    pub(crate) dark: bool,
     /// Natural pixel dimensions from the header so fit/zoom math is exact before full decode lands.
     pub(crate) natural: Option<[u32; 2]>,
     /// What the open image's right-click menu acts on.
@@ -133,6 +135,7 @@ impl Viewing {
             id,
             name: file.name.clone(),
             resolution: Resolution::from_load(load, fallback),
+            dark: crate::style::dark(),
             natural,
             dragged: Dragged::File(file),
             strip,
@@ -156,6 +159,7 @@ impl Viewing {
             id,
             name,
             resolution: Resolution::from_load(load, fallback),
+            dark: crate::style::dark(),
             natural,
             dragged: Dragged::Markdown { directory, src },
             strip,
@@ -523,6 +527,11 @@ pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
     if clips {
         let _ = s.media_store_mut();
     }
+    let reloaded = if s.media_store().viewing.as_ref().is_some_and(|v| v.dark != crate::style::dark()) {
+        inner::reload_appearance(s.media_store_mut())
+    } else {
+        false
+    };
     let event = inner::poll_resolution_event(s.media_store());
     let (promoted, size_changed) = match event {
         Some((ev, nat)) => inner::apply_resolution_event(s.media_store_mut(), ev, nat),
@@ -531,7 +540,7 @@ pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
     if size_changed && !s.reduced_motion() {
         tx.animated();
     }
-    clips | promoted | (s.media_store().zoom.gliding() && s.media_store_mut().zoom.poll(now, tx))
+    clips | reloaded | promoted | (s.media_store().zoom.gliding() && s.media_store_mut().zoom.poll(now, tx))
 }
 
 #[derive(Default)]

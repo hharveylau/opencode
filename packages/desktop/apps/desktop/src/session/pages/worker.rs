@@ -216,7 +216,7 @@ pub(super) fn read(q: &Shared, fetch: &Fetch, out: &Sender<DeliveredPage>, wake:
                 QueueState::Stopped => return,
             }
         };
-        let prepared_imgs = if still_active { crate::attachments::prepare_images(&messages, images) } else { vec![] };
+        let prepared_imgs = if still_active { crate::attachments::prepare_images(&messages, images, job.dark) } else { vec![] };
         (read.inline_images, read.inline_image_bytes) = crate::attachments::inline_images(&messages);
         read.prepared = prepared_imgs.iter().map(|p| p.handle()).collect();
         read.thread = std::thread::current().name().unwrap_or("").to_owned();

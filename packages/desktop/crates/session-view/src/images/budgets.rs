@@ -37,7 +37,7 @@ pub(super) fn each_attachment_slice_rev(messages: &[Message], mut visit: impl Fn
 
 /// Called only on the page worker. Newest attachments first, decoded at thumbnail scale and
 /// bounded so page prefetch never spikes CPU RAM; older history stays demand-loaded.
-pub fn prepare_images(messages: &[Message], cache: &ImageCache) -> Vec<PreparedImage> {
+pub fn prepare_images(messages: &[Message], cache: &ImageCache, dark: bool) -> Vec<PreparedImage> {
     let scale = display_scale();
     let display = cache::WindowCache::page_display(cache);
     let mut prepared = Vec::new();
@@ -52,7 +52,7 @@ pub fn prepare_images(messages: &[Message], cache: &ImageCache) -> Vec<PreparedI
             let w = scaled_weight(size, max_px);
             if !prepared.is_empty() && weight + w > cache::PREPARE_PIXEL_BUDGET { continue; }
             weight += w;
-            prepared.push(PreparedImage::with_size(cache, f.bytes.clone(), &f.mime, size, max_pt, scale, display));
+            prepared.push(PreparedImage::with_size(cache, f.bytes.clone(), &f.mime, size, max_pt, scale, display, dark));
         }
     });
     prepared
@@ -74,6 +74,7 @@ impl MediaStore {
     /// Advances the render-frame epoch once per view pass so eviction never drops images touched
     /// in the current frame, and restores `Active` residency when a parked server renders again.
     pub fn begin_frame(&self) {
+        self.sync_appearance();
         if let Some(cache) = self.cache.borrow_mut().as_mut() { cache.sync(); }
         self.slot.clock.begin_frame();
         self.markdown.begin_frame();

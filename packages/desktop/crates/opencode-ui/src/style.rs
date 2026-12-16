@@ -180,6 +180,8 @@ thread_local! {
     static STICKY_TOP: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
     // Default true so standalone viewers and wasm32 DOM a11y keep labels until a window sets it.
     static A11Y_ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    // Effective window appearance this frame (saved scheme plus system/contrast resolution).
+    static DARK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Settings › Preferences › Timeline width (`timelineWidth`), as `--container-session` less its
@@ -243,6 +245,11 @@ pub fn set_permanent_cpu_canvas(on: bool) { PERMANENT_CPU_CANVAS.set(on); }
 pub fn set_a11y_active(active: bool) { A11Y_ACTIVE.set(active); }
 /// Whether native accessibility (AccessKit / screen reader) is active on the current view frame.
 pub fn a11y_active() -> bool { A11Y_ACTIVE.get() }
+/// Pushes this window's effective dark/light appearance for lower UI crates (for example SVG
+/// `prefers-color-scheme` media queries).
+pub fn set_dark(dark: bool) { DARK.set(dark); }
+/// Whether this window's effective appearance is dark on the current frame.
+pub fn dark() -> bool { DARK.get() }
 /// The page draws on `CpuCanvas` permanently (no WebGPU, or hand-over/device failed).
 pub fn permanent_cpu_canvas() -> bool { PERMANENT_CPU_CANVAS.get() }
 /// RAII guard restoring the previous thread-local `RenderTier` when dropped.

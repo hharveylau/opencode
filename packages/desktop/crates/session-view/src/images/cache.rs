@@ -496,9 +496,9 @@ pub(crate) fn md_effective_pt(size: Option<[u32; 2]>, max_pt: f32) -> f32 {
 }
 
 /// Decodes an SVG with app fonts when it carries text, otherwise through Rune's fontless cache.
-fn decode_svg(cache: &ImageCache, bytes: &Arc<[u8]>) -> Image {
+fn decode_svg(cache: &ImageCache, bytes: &Arc<[u8]>, dark: bool) -> Image {
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some(image) = svg::decode_text_svg(cache, bytes) {
+    if let Some(image) = svg::decode_text_svg(cache, bytes, dark) {
         return image;
     }
     cache.load(bytes.clone())
@@ -506,7 +506,7 @@ fn decode_svg(cache: &ImageCache, bytes: &Arc<[u8]>) -> Image {
 
 /// Only still display rasters may release their CPU mips. Keep SVG badges at natural
 /// size and preserve both the streaming and frame-zero-only animation paths.
-pub(super) fn decode_thumb(cache: &ImageCache, bytes: &Arc<[u8]>, mime: &str, size: Option<[u32; 2]>, max_pt: f32, scale: f32, display: Retention) -> (Image, Thumb) {
+pub(super) fn decode_thumb(cache: &ImageCache, bytes: &Arc<[u8]>, mime: &str, size: Option<[u32; 2]>, max_pt: f32, scale: f32, display: Retention, dark: bool) -> (Image, Thumb) {
     let max_px = target_px(max_pt, scale);
     // A content hit returns the existing handle without adopting this allocation.
     // Sample immediately around the request, not across sniffing or later polling.
@@ -516,7 +516,7 @@ pub(super) fn decode_thumb(cache: &ImageCache, bytes: &Arc<[u8]>, mime: &str, si
         (image, Arc::strong_count(bytes) > before)
     };
     let (image, retention, retained_by_rune) = if mime == "image/svg+xml" || is_svg_bytes(bytes) {
-        (decode_svg(cache, bytes), Retention::Fixed, false)
+        (decode_svg(cache, bytes, dark), Retention::Fixed, false)
     } else if is_animated_bytes(bytes, mime) {
         let (image, retained) = if size.is_some_and(|[w, h]| u64::from(w) * u64::from(h) <= MAX_INLINE_ANIM_PIXELS) {
             limited(ANIM_STREAM_LIMITS)
@@ -538,9 +538,9 @@ pub(super) fn decode_thumb(cache: &ImageCache, bytes: &Arc<[u8]>, mime: &str, si
 /// payloads use `load_with_limits` with `ANIM_STREAM_LIMITS` (streaming over 4 MiB on native;
 /// capped at 8 MiB eager decode on `wasm32`); SVGs use plain `load`; static rasters release
 /// decoded CPU mips after GPU upload (`with_gpu_only(true)`) on hardware GPU windows.
-pub(crate) fn load_full(cache: &ImageCache, bytes: Arc<[u8]>, display: Retention) -> Image {
+pub(crate) fn load_full(cache: &ImageCache, bytes: Arc<[u8]>, display: Retention, dark: bool) -> Image {
     if is_svg_bytes(&bytes) {
-        return decode_svg(cache, &bytes);
+        return decode_svg(cache, &bytes, dark);
     }
     if is_animated_bytes(&bytes, "") {
         return cache.load_with_limits(bytes, ANIM_STREAM_LIMITS);

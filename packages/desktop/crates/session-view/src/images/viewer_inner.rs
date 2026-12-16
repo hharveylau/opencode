@@ -299,6 +299,33 @@ pub(super) fn next_strip_viewing(store: &MediaStore, left: bool) -> Option<Viewi
     }
 }
 
+/// Re-resolves the open full-resolution image when the window's appearance changes.
+pub(super) fn reload_appearance(store: &mut MediaStore) -> bool {
+    let dark = crate::style::dark();
+    let (load, nat, fallback) = {
+        let Some(v) = store.viewing.as_ref() else { return false };
+        if v.dark == dark {
+            return false;
+        }
+        let fallback = v.resolution.shown().clone();
+        let (load, nat) = match &v.dragged {
+            crate::images::Dragged::File(f) => (store.full_load(f), store.natural_size(f)),
+            crate::images::Dragged::Markdown { directory, src } => (
+                store.markdown.full_load(directory.as_deref(), src),
+                store.markdown.natural_size(directory.as_deref(), src),
+            ),
+        };
+        (load, nat, fallback)
+    };
+    let Some(v) = store.viewing.as_mut() else { return false };
+    v.resolution = Resolution::from_load(load, fallback);
+    if v.natural.is_none() {
+        v.natural = nat;
+    }
+    v.dark = dark;
+    true
+}
+
 #[inline(never)]
 pub(super) fn poll_resolution_event(
     store: &MediaStore,

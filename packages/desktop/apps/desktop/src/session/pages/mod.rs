@@ -294,11 +294,13 @@ struct Job {
     retry: worker::RetryState,
     preloaded: Option<(WireMessagePage, Instant, Instant)>,
     flight: Option<shared::PageFlight>,
+    /// Effective window appearance when the read was queued; page workers rasterize SVGs for it.
+    dark: bool,
 }
 
 impl Job {
     fn new(key: Key, lane: Lane, had_resident: bool, cursor: Option<String>, limit: usize) -> Self {
-        Self { epoch: 0, key, cursor, limit, lane, had_resident, one: false, retry: worker::RetryState::Ready, preloaded: None, flight: None }
+        Self { epoch: 0, key, cursor, limit, lane, had_resident, one: false, retry: worker::RetryState::Ready, preloaded: None, flight: None, dark: false }
     }
     fn one(key: Key, cursor: String) -> Self {
         Self { one: true, ..Self::new(key, Lane::Speculative, false, Some(cursor), 1) }
@@ -530,6 +532,7 @@ impl Pages {
         let mut guard = self.shared.lock_mut();
         let QueueState::Running(q) = &mut *guard else { return };
         job.epoch = q.epoch;
+        job.dark = session_view::style::dark();
         let explicit = job.explicit_open();
         let speculative = !explicit;
         q.failed.retain(|_, until| *until > Instant::now());
@@ -546,10 +549,11 @@ impl Pages {
         {
             let path = format!("/api/session/{}/message?limit={}&order=desc", job.key.id, job.limit.max(1));
             let (shared, fetch, out, wake, images) = (self.shared.clone(), fetch.clone(), out.clone(), wake.clone(), images.clone());
-            let cb_spec = (job.epoch, job.key.clone(), job.limit, job.had_resident);
+            let cb_spec = (job.epoch, job.key.clone(), job.limit, job.had_resident, job.dark);
             match early.claim(&path, move |asked| {
                 let mut cb_job = Job::new(cb_spec.1, Lane::Foreground, cb_spec.3, None, cb_spec.2);
                 cb_job.epoch = cb_spec.0;
+                cb_job.dark = cb_spec.4;
                 cb_job.flight = Some(shared.begin_flight());
                 Box::new(move |answer, ended| {
                     if let Some(value) = answer { cb_job.preloaded = Some((value, asked, ended)); }

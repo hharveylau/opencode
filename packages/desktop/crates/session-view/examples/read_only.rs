@@ -65,7 +65,9 @@ mod native {
     }
 
     fn side(s: &Host, knobs: &'static [rune_knobs::Group], active: bool, cx: &mut Cx<Host>) -> rune::El {
-        let p = &pal(is_dark(cx));
+        let dark = is_dark(cx);
+        session_view::style::set_dark(dark);
+        let p = &pal(dark);
         rune_knobs::inline(&s.knobs, knobs, knobs_style(p), |s: &mut Host| &mut s.knobs, active)
     }
 

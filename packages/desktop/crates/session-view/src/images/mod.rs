@@ -11,7 +11,7 @@ pub mod menu;
 mod sniff;
 pub mod viewer;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, hash_map::Entry};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -32,7 +32,8 @@ use budgets::each_attachment_slice_rev;
 pub use cache::Media;
 use cache::{
     PIXEL_BUDGET, REF_BYTES_BUDGET, RefSlot, Retention, SINGLE_THUMB_MAX_PT, THUMB_MAX_PT, Thumb,
-    TileKey, cap_map, decode_thumb, dimensions, display_scale, load_full, scaled_weight, target_px,
+    TileKey, cap_map, decode_thumb, dimensions, display_scale, is_svg_bytes, load_full,
+    scaled_weight, target_px,
 };
 pub use drag::{Dragged, draggable};
 pub use viewer::{Strip, Viewing, opens, poll, shown, view_image, viewer};
@@ -62,6 +63,8 @@ pub struct MediaStore {
     pub zoom: rune_kit::ImageZoom,
     pub waker: Option<Waker>,
     cache: RefCell<Option<cache::WindowCache>>,
+    /// Effective dark appearance the cached SVGs were rasterized for.
+    dark: Cell<bool>,
     upgrades: cache::Upgrades,
     /// `media:<hash>` refs: fetched once, decoded to thumbnail size, bounded by LRU budgets.
     pub media: Media,
@@ -76,7 +79,7 @@ impl Default for MediaStore {
         let media = Media::default();
         let markdown = Rc::new(markdown::MdStore::default());
         let slot = StoreSlot::new(media.state.clone(), markdown.clone());
-        Self { videos: Default::default(), audio: Default::default(), media_ui: Default::default(), viewing: None, header_fade: Default::default(), zoom: Default::default(), waker: None, cache: RefCell::default(), upgrades: cache::Upgrades::default(), media, markdown, slot }
+        Self { videos: Default::default(), audio: Default::default(), media_ui: Default::default(), viewing: None, header_fade: Default::default(), zoom: Default::default(), waker: None, cache: RefCell::default(), dark: Cell::new(crate::style::dark()), upgrades: cache::Upgrades::default(), media, markdown, slot }
     }
 }
 
@@ -118,12 +121,13 @@ pub struct PreparedImage {
     pub image: Image,
     size: Option<[u32; 2]>,
     thumb: Thumb,
+    dark: bool,
 }
 
 impl PreparedImage {
-    fn with_size(cache: &ImageCache, bytes: Arc<[u8]>, mime: &str, size: Option<[u32; 2]>, max_pt: f32, scale: f32, display: Retention) -> Self {
-        let (image, thumb) = decode_thumb(cache, &bytes, mime, size, max_pt, scale, display);
-        Self { bytes, image, size, thumb }
+    fn with_size(cache: &ImageCache, bytes: Arc<[u8]>, mime: &str, size: Option<[u32; 2]>, max_pt: f32, scale: f32, display: Retention, dark: bool) -> Self {
+        let (image, thumb) = decode_thumb(cache, &bytes, mime, size, max_pt, scale, display, dark);
+        Self { bytes, image, size, thumb, dark }
     }
     pub fn handle(&self) -> Image { self.image.clone() }
     pub fn weight(&self) -> usize {
@@ -173,6 +177,43 @@ impl MediaStore {
         self.waker = Some(waker.clone());
         *self.cache.borrow_mut() = Some(cache::WindowCache::new(waker.clone()));
         self.markdown.set_waker(waker);
+    }
+
+    /// Drops decoded SVGs when the window's effective appearance changes so `prefers-color-scheme`
+    /// media queries re-rasterize with the new palette. Encoded bytes stay cached; refs demote to
+    /// `Held`. Bumps the media/markdown versions so memoized rows rebuild.
+    pub(super) fn sync_appearance(&self) -> bool {
+        let dark = crate::style::dark();
+        if self.dark.replace(dark) == dark {
+            return false;
+        }
+        self.markdown.set_dark(dark);
+        let mut garbage = MediaGarbage::default();
+        {
+            let mut images = self.slot.images.borrow_mut();
+            let removed: Vec<_> = images.extract_if(|_, e| is_svg_bytes(&e.prepared.bytes)).collect();
+            if !removed.is_empty() {
+                let mut shas = self.slot.shas.borrow_mut();
+                for (_, entry) in &removed {
+                    shas.remove(&entry.prepared.image.id());
+                }
+                garbage.inlines.extend(removed.into_iter().map(|(_, entry)| entry));
+            }
+        }
+        {
+            let mut refs = self.slot.refs.borrow_mut();
+            for slot in refs.values_mut() {
+                if matches!(slot, RefSlot::Decoded { bytes, .. } if is_svg_bytes(bytes)) {
+                    if let Some((_, image)) = slot.demote() {
+                        garbage.images.push(image);
+                    }
+                }
+            }
+        }
+        drop_media_garbage(garbage);
+        self.media.bump_version();
+        self.media.landed.store(true, Ordering::Release);
+        true
     }
 
     /// True while any inline timeline video or audio clip is loading, playing, scrubbing, or
@@ -235,10 +276,16 @@ impl MediaStore {
         if prepared.is_empty() { return; }
         #[cfg(target_arch = "wasm32")]
         if self.slot.is_hidden() { return; }
+        self.sync_appearance();
+        let dark = self.dark.get();
         let mut images = self.slot.images.borrow_mut();
         images.retain(|_, e| Arc::strong_count(&e.prepared.bytes) > e.prepared.self_byte_refs());
         let (parked, now) = (self.slot.clock.is_parked(), self.slot.clock.next_tick());
         for p in prepared {
+            // A page worker may have rasterized SVGs for an appearance that just changed.
+            if is_svg_bytes(&p.bytes) && p.dark != dark {
+                continue;
+            }
             let mut p = p.clone();
             let key = (p.bytes.as_ptr() as usize, p.bytes.len());
             match images.entry(key) {
@@ -293,6 +340,8 @@ impl MediaStore {
         if !decodable(&a.mime) {
             return None;
         }
+        self.sync_appearance();
+        let dark = self.dark.get();
         let scale = display_scale();
         let wanted_px = target_px(max_pt, scale);
         let display = self.display_retention();
@@ -310,7 +359,7 @@ impl MediaStore {
                     }
                     RefSlot::Decoded { bytes, size, .. } | RefSlot::Held { bytes, size, .. } => {
                         let (bytes, size) = (bytes.clone(), *size);
-                        let (mut img, mut thumb) = decode_thumb(&self.image_cache(), &bytes, &a.mime, size, max_pt, scale, display);
+                        let (mut img, mut thumb) = decode_thumb(&self.image_cache(), &bytes, &a.mime, size, max_pt, scale, display, dark);
                         if let RefSlot::Decoded { image, thumb: old, .. } = slot {
                             self.upgrades.request(|| TileKey::Ref(hash.clone()), &mut img, &mut thumb, image, old);
                         }
@@ -342,10 +391,10 @@ impl MediaStore {
             };
             if let Some(p) = self.inline_copy(hash) {
                 // Upgrade composer-sized thumbnails (160 pt) to timeline resolution when adopted.
-                let (mut img, mut thumb) = if p.thumb.covers(wanted_px, display) {
+                let (mut img, mut thumb) = if p.thumb.covers(wanted_px, display) && !(is_svg_bytes(&p.bytes) && p.dark != dark) {
                     (p.image.clone(), p.thumb.clone())
                 } else {
-                    decode_thumb(&self.image_cache(), &p.bytes, &a.mime, p.size, max_pt, scale, display)
+                    decode_thumb(&self.image_cache(), &p.bytes, &a.mime, p.size, max_pt, scale, display, dark)
                 };
                 self.upgrades.request(|| TileKey::Ref(hash.clone()), &mut img, &mut thumb, &p.image, &p.thumb);
                 return finish_ref(img, p.size, p.bytes, thumb);
@@ -357,7 +406,7 @@ impl MediaStore {
             let size = self.slot.ref_sizes.borrow().get(hash).copied().or_else(|| dimensions(&bytes));
             #[cfg(target_arch = "wasm32")]
             let size = dimensions(&bytes);
-            let (img, thumb) = decode_thumb(&self.image_cache(), &bytes, &a.mime, size, max_pt, scale, display);
+            let (img, thumb) = decode_thumb(&self.image_cache(), &bytes, &a.mime, size, max_pt, scale, display, dark);
             return finish_ref(img, size, bytes, thumb);
         }
 
@@ -375,7 +424,7 @@ impl MediaStore {
             return Some(shown);
         }
         let cache = self.image_cache();
-        let mut p = PreparedImage::with_size(&cache, a.bytes.clone(), &a.mime, dimensions(&a.bytes), max_pt, scale, display);
+        let mut p = PreparedImage::with_size(&cache, a.bytes.clone(), &a.mime, dimensions(&a.bytes), max_pt, scale, display, dark);
         let mut images = self.slot.images.borrow_mut();
         if let Some(old) = images.get(&key).map(|e| &e.prepared) {
             self.upgrades.request(|| TileKey::Inline(key), &mut p.image, &mut p.thumb, &old.image, &old.thumb);
@@ -399,12 +448,14 @@ impl MediaStore {
         if !decodable(&a.mime) {
             return FullLoad::Unavailable;
         }
+        self.sync_appearance();
+        let dark = self.dark.get();
         let display = self.display_retention();
         if let Some(bytes) = self.bytes(a) {
-            return FullLoad::Image(load_full(&self.image_cache(), bytes, display));
+            return FullLoad::Image(load_full(&self.image_cache(), bytes, display, dark));
         }
         match a.media.as_deref().map(|h| self.media.get(h, self.waker.as_ref())) {
-            Some(Fetched::Ready(bytes)) => FullLoad::Image(load_full(&self.image_cache(), bytes, display)),
+            Some(Fetched::Ready(bytes)) => FullLoad::Image(load_full(&self.image_cache(), bytes, display, dark)),
             Some(Fetched::Loading) => FullLoad::Fetching,
             _ => FullLoad::Unavailable,
         }
