@@ -245,6 +245,7 @@ mod app;
 mod dialogs;
 mod exports;
 mod kernel;
+mod patch_features;
 mod plugin_host;
 mod session;
 mod shell;

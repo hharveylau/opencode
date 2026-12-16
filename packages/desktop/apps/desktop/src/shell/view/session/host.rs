@@ -174,6 +174,9 @@ impl session_view::TimelineHost for App {
     fn code_wrap_overrides(&self) -> Option<&std::collections::HashMap<String, bool>> {
         state::code_wrap_overrides(self)
     }
+    fn set_code_color_scheme(&mut self, scheme: opencode_ui::patch_features::CodeScheme, tx: &mut rune::Tx) {
+        crate::patch_features::set_code_colors(self, scheme, tx);
+    }
     fn set_code_wrap_override(&mut self, key: String, value: Option<bool>) {
         if self.kernel.slots.untracked(&CODE_WRAP).get(&key) == value {
             return;

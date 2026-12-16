@@ -13,6 +13,7 @@
 pub mod host;
 mod mode_card;
 pub mod new_navigation;
+pub mod patch_features;
 pub mod row_layout;
 pub mod jobs;
 pub mod pages;
@@ -182,6 +183,7 @@ pub struct Settings {
     pub background_activity: BackgroundActivity,
     pub turn_diffs: bool,
     pub wrap_code_blocks: bool,
+    pub patch_features: patch_features::State,
     /// Preferences › Timeline › Scroll to bottom on submit (Rune's own `scrollToBottomOnSubmit`).
     pub scroll_to_bottom_on_submit: bool,
     /// Preferences › Timeline › Open file links in (Rune's own `fileLinks`).
@@ -254,6 +256,7 @@ impl Default for Settings {
             background_activity: BackgroundActivity::default(),
             turn_diffs: false,
             wrap_code_blocks: false,
+            patch_features: patch_features::State::default(),
             scroll_to_bottom_on_submit: true,
             file_links: FileLinks::default(),
             new_navigation: new_navigation::NavigationSettings::default(),
@@ -327,6 +330,9 @@ impl Settings {
         m.insert("backgroundActivity".into(), json!(self.background_activity.name()));
         m.insert("showTurnDiffs".into(), json!(self.turn_diffs));
         m.insert("wrapCodeBlocks".into(), json!(self.wrap_code_blocks));
+        if let Value::Object(patch) = self.patch_features.to_json() {
+            m.extend(patch);
+        }
         m.insert("scrollToBottomOnSubmit".into(), json!(self.scroll_to_bottom_on_submit));
         m.insert("fileLinks".into(), json!(self.file_links.name()));
         m.insert("newNavigation".into(), self.new_navigation.to_json());
@@ -418,6 +424,7 @@ impl Settings {
             background_activity: BackgroundActivity::parse(v["backgroundActivity"].as_str()),
             turn_diffs: v["showTurnDiffs"].as_bool().unwrap_or(false),
             wrap_code_blocks: v["wrapCodeBlocks"].as_bool().unwrap_or(false),
+            patch_features: patch_features::State::from_json(v),
             scroll_to_bottom_on_submit: v["scrollToBottomOnSubmit"].as_bool().unwrap_or(d.scroll_to_bottom_on_submit),
             file_links: FileLinks::parse(v["fileLinks"].as_str()),
             new_navigation: new_navigation::NavigationSettings::from_json(&v["newNavigation"]),

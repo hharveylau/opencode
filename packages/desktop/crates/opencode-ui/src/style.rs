@@ -480,14 +480,14 @@ pub fn markdown_style(p: &Pal, color: Color, width: f32) -> MarkdownStyle {
         .inline_code_bg(p.inline_code_bg)
         .inline_code_font(if readable { 0.92 } else { 1.0 }, if readable { 400.0 } else { 530.0 })
         .inline_code_pad(if readable { 3.5 } else { 4.0 })
-        .code_block(p.code_bg, p.border)
+        .code_block(crate::patch_features::markdown_code_bg(p), p.border)
         // Kit's default code margins are Desktop's: 12 over a block, 24 under it, so two blocks in a
         // row stand 24 apart (`markdown.css:486-488`, `pre { margin: 12px 0 24px }`).
         // Code no token colours: Pierre's `editor.foreground`, the v1 `text-base`.
-        .code_block_text(p.syntax.parameter)
+        .code_block_text(crate::patch_features::markdown_code_fg(p))
         // A fence no highlighter colours takes `.highlights`' muted text (`markdown.css:276`).
-        .plain_code_text(p.muted)
-        .shell_code(p.code_bg, p.border_muted, p.text)
+        .plain_code_text(if crate::patch_features::code().is_some() { crate::patch_features::markdown_code_fg(p) } else { p.muted })
+        // Shell fences keep their syntax tokens; `.shell_code` drops them in rune-kit.
         // `border-inline-start: 0.5px solid border-base`, `padding-inline-start: 0.5rem`, `text-muted`.
         .quote(p.border, 0.5, 8.0, p.muted)
         // A `---` divider: a 0.5 pt hairline in the subtlest border, 20 pt either side, so a
@@ -514,7 +514,7 @@ pub fn markdown_style(p: &Pal, color: Color, width: f32) -> MarkdownStyle {
         // 8.5 pt); wider than that it scrolls sideways in the column (session-view's
         // `diagram::frame`), and it still opens full size to be read whole.
         .diagram_min_scale(DIAGRAM_MIN_SCALE)
-        .syntax_theme(p.syntax.syntax(rune_kit::syntax::SyntaxTheme::from_kit(k), p.diff_add, p.diff_del));
+        .syntax_theme(crate::patch_features::markdown_syntax(p, rune_kit::syntax::SyntaxTheme::from_kit(k)));
     if readable {
         md.strong_weight(600.0)
             .prose_width(width.min(560.0))

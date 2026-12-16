@@ -13,6 +13,7 @@ pub use opencode_runtime::detail;
 pub use opencode_ui::keymap::base as keymap;
 pub use opencode_ui::{dialog, focus, inline, keycap, odometer, palette, portal, roll, scroller, sheet, themes};
 
+mod patch_features;
 pub mod activity;
 pub mod arrivals;
 pub mod compaction;
@@ -629,6 +630,14 @@ pub trait TimelineHost: Sized + 'static {
     }
     /// Sets or clears a per-block code-wrap override (`None` resumes following `wrap_code_blocks`).
     fn set_code_wrap_override(&mut self, _key: String, _override: Option<bool>) {}
+    /// Opens the code-colour picker anchored to a block's toolbar.
+    fn open_code_colors(&mut self, anchor: String, tx: &mut Tx) {
+        patch_features::open_code_colors(self, anchor, tx);
+    }
+    /// Selects the Markdown code colour scheme.
+    fn set_code_color_scheme(&mut self, scheme: opencode_ui::patch_features::CodeScheme, _tx: &mut Tx) {
+        opencode_ui::patch_features::set_active(scheme);
+    }
     /// The diff of session `session`'s run from prompt `from`, for Changed files; a host loads
     /// it when first asked.
     fn turn_diff(&self, _session: &str, _from: &str) -> turn_diff::State<'_> {

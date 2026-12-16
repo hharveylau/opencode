@@ -81,6 +81,7 @@ fn sync_window_palette_inner(
         Some(c) => crate::themes::set_active(crate::themes::contrast(&c)),
         None => crate::themes::set_active(s.effective_theme_id()),
     }
+    crate::patch_features::apply_palette(&s.settings);
     // macOS's Increase Contrast keeps the theme and draws its highlights as edges.
     crate::themes::set_raised_contrast(cx.system_increased_contrast());
     let dilated = matches!(s.settings.text_renderer.mode(), Some(rune::FontSmoothing::On | rune::FontSmoothing::Windfoil));

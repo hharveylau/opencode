@@ -67,6 +67,11 @@ pub(super) fn build_row_ctx(
         [
             rune_kit::syntax::web_ready_generation(),
             rune_kit::mermaid::web_ready_generation(),
+            {
+                let mut h = DefaultHasher::new();
+                opencode_ui::patch_features::stamp().hash(&mut h);
+                h.finish()
+            },
         ],
     );
     let geom = [

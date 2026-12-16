@@ -163,6 +163,7 @@ fn apply_markdown_core(
 ) -> Markdown {
     let (wrap_default, code_index_offset) = wrap_meta;
     md.autolink_code(true)
+        .highlighter(opencode_ui::patch_features::markdown_highlighter())
         .style(style)
         .selectable(true)
         .scroll_wide(true)
@@ -186,6 +187,7 @@ fn apply_markdown_core(
             overflow_frame,
             crate::scroller::device_scale().to_bits(),
             code_index_offset,
+            opencode_ui::patch_features::stamp(),
         ))
 }
 

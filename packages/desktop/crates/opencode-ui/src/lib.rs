@@ -8,6 +8,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod patch_features;
 pub mod dialog;
 pub mod drum;
 mod field_selection;

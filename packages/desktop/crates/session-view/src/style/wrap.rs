@@ -321,12 +321,13 @@ pub(super) fn code_card<S: TimelineHost>(
         .pin(Some(-24.0), Some(-3.0), Some(-3.0), Some(-8.0))
         .clip_fade_linear(24.0, 0.0, 0.0, 8.0)
         .inert()
-        .child(el().w_full().h_full().radius(5.0).fill(p.code_bg));
+        .child(el().w_full().h_full().radius(5.0).fill(opencode_ui::patch_features::markdown_code_bg(p)));
     let buttons = row()
         .key("code-actions")
         .gap(2.0)
         .pin(None, Some(4.0), Some(4.0), None)
         .child(backdrop)
+        .child(crate::patch_features::color_button::<S>(p, format!("{scope}:{abs_index}")))
         .children(actions)
         .children(wrap)
         .child(copy);

@@ -404,6 +404,7 @@ fn sent_time_tooltip(at_ms: i64, now_ms: i64) -> String {
 
 pub(super) struct TurnFooterFacts<'a> {
     pub(super) narrow: bool,
+    pub(super) agent: Option<&'a str>,
     pub(super) model: Option<&'a model::ModelRef>,
     pub(super) duration: Option<(i64, i64)>,
     pub(super) tps: Option<f64>,
@@ -450,6 +451,7 @@ pub(super) fn turn_footer_facts(t: &Transcript, message: usize) -> TurnFooterFac
     let tps = t.tokens_per_second(last);
     TurnFooterFacts {
         narrow,
+        agent: crate::patch_features::footer_agent(t, message),
         model,
         duration,
         tps,
@@ -473,6 +475,7 @@ pub(super) fn hash_reply_meta(
 ) -> u64 {
     let mut h = DefaultHasher::new();
     facts.narrow.hash(&mut h);
+    facts.agent.hash(&mut h);
     if let Some(m) = facts.model {
         (true, model_name.unwrap_or_default(), &m.variant).hash(&mut h);
     } else {
@@ -499,6 +502,9 @@ pub(super) fn build_reply_meta(
     now_min: Option<i64>,
 ) -> Vec<(String, bool, Option<String>)> {
     let mut items = Vec::new();
+    if let Some(agent) = facts.agent {
+        items.push((crate::patch_features::footer_item(agent), false, None));
+    }
     if let Some(m) = facts.model {
         items.push((model_name.unwrap_or_default(), false, None));
         if let Some(variant) = capitalize_variant(&m.variant) {

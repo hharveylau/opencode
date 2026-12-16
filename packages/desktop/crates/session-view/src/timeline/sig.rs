@@ -579,6 +579,7 @@ fn spec_sig_inner(
             if let Some(ri) = reply.map(|i| i as usize) {
                 (host.now_minute_ms)().hash(&mut h);
                 let (started, model) = inner::footer_reply_model(t, ri, ctx.narrow);
+                crate::patch_features::footer_agent(t, ri).hash(&mut h);
                 started.hash(&mut h);
                 if !ctx.narrow {
                     if let Some(m) = model {
