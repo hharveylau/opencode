@@ -2,9 +2,10 @@
 //! browser HUD's "Code colors" picker; OpenCode keeps the active appearance theme's syntax colours.
 
 use std::cell::Cell;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
-use rune::Color;
+use rune::{Align, Color, El, TextStyle, col, text};
 use rune_kit::syntax::{Highlight, Highlighter, Paint, Syntax, SyntaxTheme};
 
 use crate::palette::{Code, Pal};
@@ -189,6 +190,49 @@ pub fn markdown_syntax(pal: &Pal, base: SyntaxTheme) -> SyntaxTheme {
 /// Stable memo stamp for the current palette.
 pub fn stamp() -> &'static str {
     active().id()
+}
+
+/// Fork-owned display-math renderer: keeps Rune's rendered bitmap and lays a transparent,
+/// selectable copy of its TeX source over the same box so drag selection copies the equation.
+pub fn math_block(
+    source: &str,
+    ctx: &rune_kit::markdown::FenceContext<'_>,
+    selection: Color,
+) -> Option<El> {
+    let source = source.trim();
+    if source.is_empty() {
+        return None;
+    }
+    let mut fence = String::from("```");
+    while source.contains(&fence) {
+        fence.push('`');
+    }
+    let doc = format!("{fence}math\n{source}\n{fence}");
+    let mut style = ctx.style.clone().code_margin(0.0, 0.0);
+    if let Some(width) = ctx.available_width {
+        style = style.text_width(width);
+    }
+    let rendered = rune_kit::Markdown::new(doc).scroll_wide(ctx.scroll_wide).render(&style);
+    let overlay = text(source.to_owned())
+        .font(TextStyle::new(10.0, 400.0).lh(12.0))
+        .color(Color::TRANSPARENT)
+        .wrap_anywhere()
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .clip_y()
+        .align(Align::Center)
+        .align_y(Align::Center)
+        .copy_breaks(2, 2)
+        .selectable(true)
+        .selection_color(selection);
+    let mut h = DefaultHasher::new();
+    (source, ctx.index).hash(&mut h);
+    Some(
+        col()
+            .key(format!("fork-math-{:016x}", h.finish()))
+            .w_full()
+            .child(rendered)
+            .child(overlay),
+    )
 }
 pub fn markdown_highlighter() -> Highlighter {
     Highlighter::new(|lang, code| match lang {

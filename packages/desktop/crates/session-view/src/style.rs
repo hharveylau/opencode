@@ -111,6 +111,7 @@ pub(crate) struct MarkdownExtras<H> {
     pub tips: Rc<[(String, String)]>,
     pub has_session_refs: bool,
     pub has_fence: bool,
+    pub has_math: bool,
     pub code_links: Option<CodeLinks>,
     pub code_wrap: CodeWrap,
     pub link_opts: MarkdownLinkOpts,
@@ -205,12 +206,14 @@ fn configure_markdown_offset<S: TimelineHost, H: rune_kit::markdown::HighlightIt
         tips,
         has_session_refs,
         has_fence,
+        has_math,
         code_links,
         code_wrap,
         link_opts,
     } = extras;
     let style = style.math_scale(crate::scroller::device_scale());
     let pal = *p;
+    let math_copied = Rc::clone(&copied);
     let full = has_fence.then(|| wrap::shared_markdown_style(&style));
     let code_key = code_links_key(code_links.as_deref());
     let CodeWrap {
@@ -251,6 +254,11 @@ fn configure_markdown_offset<S: TimelineHost, H: rune_kit::markdown::HighlightIt
         }
     })
     .on_link_key((check_can_open_session, instant_external, code_key));
+    if has_math {
+        md = md.math_renderer(move |source, ctx| {
+            crate::patch_features::math_block::<S>(&pal, source, ctx, &math_copied)
+        });
+    }
     md = if code_links.is_none() && !check_can_open_session && !instant_external {
         md.on_link_tx(
             |s: &mut S, url: &str, tx: &mut Tx| match session_of_link(url) {
@@ -395,6 +403,7 @@ pub(crate) struct MarkdownHints {
     pub(crate) has_link: bool,
     pub(crate) has_ses_raw: bool,
     pub(crate) has_fence: bool,
+    pub(crate) has_math: bool,
 }
 
 /// Like [`markdown_styled`], with explicit code-block wrapping preference and per-block overrides.
@@ -579,6 +588,7 @@ pub(crate) fn markdown_styled_wrap_split<S: TimelineHost, H: rune_kit::markdown:
             || md_src.contains("```") || md_src.contains("~~~"),
             |h| h.has_fence,
         ) && wrap::may_have_mermaid_diagram(md_src);
+        let has_math = hints.map_or_else(|| rune_kit::math::may_have_math(md_src), |h| h.has_math);
         let split = split_opts.table_key.is_some_and(|key| {
             matches!(
                 key.role,
@@ -606,6 +616,7 @@ pub(crate) fn markdown_styled_wrap_split<S: TimelineHost, H: rune_kit::markdown:
                 tips: shared_tips(chips),
                 has_session_refs,
                 has_fence,
+                has_math,
                 code_links,
                 code_wrap,
                 link_opts,

@@ -20,6 +20,7 @@ pub mod links;
 pub mod markdown;
 mod mermaid;
 pub mod narrow;
+mod patch_features;
 pub mod ops;
 pub mod path_index;
 pub mod pdf;

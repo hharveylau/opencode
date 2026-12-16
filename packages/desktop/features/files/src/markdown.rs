@@ -465,6 +465,14 @@ pub(super) fn build_markdown_slice<H: FilesHost + 'static>(
         opts.block_keys,
         opts.inherited_dir,
     );
+    let md = if rune_kit::math::may_have_math(src) {
+        let pal = *p;
+        md.math_renderer(move |source, ctx| {
+            crate::patch_features::math_block::<H>(&pal, source, ctx)
+        })
+    } else {
+        md
+    };
     let md = match opts.pictures {
         Some(pictures) => {
             let pal = *p;

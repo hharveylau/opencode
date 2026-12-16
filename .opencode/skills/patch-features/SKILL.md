@@ -45,6 +45,21 @@ Fork-specific features are deliberately kept separate from upstream OpenCode int
 - The agent stays visible in narrow layout; model/variant may disappear.
 - Agent changes are included in the footer memo hash. Missing/empty agent adds no separator.
 
+### Currency symbol
+
+- All UI USD formatting shows `￥` in place of `$`/`US$` without converting amounts or moving the locale's symbol position.
+- `opencode_i18n::patch_features::usd_text` owns the replacement; the seams are `opencode_i18n::usd` and the USD branches of `opencode_plugin_runtime::i18n::currency`.
+- Only formatted UI currency values change; user content, commands, and non-USD currencies are untouched.
+
+### LaTeX display-block selection and copy
+
+- Rendered display math keeps Rune's bitmap, with a transparent selectable TeX-source layer over the same box so drag-selection and copy include the source.
+- Each display math block also shows a hover Copy button matching the code-block copy button (session timeline with copied tick feedback; Files Markdown preview with the fence copy look).
+- `opencode_ui::patch_features::math_block` owns the visual/selectable content; host `patch_features` modules add the hover copy chrome. Per-document Markdown math renderer seams are installed only when a document may contain math in session Markdown and Files Markdown preview.
+- Inline math already retains its source text and needs no wrapper.
+- Selection styling is passed from the host palette; the extra `.selectable` call is listed in `scripts/cursor-allow.txt`.
+- Exit path: remove the local wrapper and select the built-in math view directly if Rune makes display math text-backed upstream.
+
 ## Discover ownership and seams
 
 Do not store a static file list here. Derive it from the contiguous fork commit range by comparing author email with the latest commit:

@@ -520,10 +520,10 @@ fn compact(v: f64) -> String {
 
 fn currency(v: f64, code: &str, fraction: u8, locale_pattern: bool) -> String {
     if locale_pattern && code == "USD" {
-        return opencode_i18n::t!(
+        return opencode_i18n::patch_features::usd_text(opencode_i18n::t!(
             "intl.currency.usd",
             value = opencode_i18n::fraction_digits(v, fraction, fraction)
-        );
+        ));
     }
     let symbol = match code {
         "USD" => "$",
@@ -535,7 +535,12 @@ fn currency(v: f64, code: &str, fraction: u8, locale_pattern: bool) -> String {
     let sign = if v < 0.0 { "-" } else { "" };
     let mag = if v.is_finite() { v.abs() } else { 0.0 };
     let body = opencode_i18n::fraction_digits(mag, fraction, fraction);
-    format!("{sign}{symbol}{body}")
+    let out = format!("{sign}{symbol}{body}");
+    if code == "USD" {
+        opencode_i18n::patch_features::usd_text(out)
+    } else {
+        out
+    }
 }
 
 fn scaled(v: f64, fraction: i32) -> u128 {

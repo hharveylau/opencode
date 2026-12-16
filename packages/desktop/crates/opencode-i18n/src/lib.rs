@@ -28,6 +28,7 @@ mod bundle;
 pub mod date;
 mod intl;
 pub mod names;
+pub mod patch_features;
 #[cfg(target_arch = "wasm32")]
 mod web;
 #[cfg(target_arch = "wasm32")]
@@ -238,7 +239,7 @@ pub fn fraction_digits(n: f64, min_fraction: u8, max_fraction: u8) -> String {
 /// `n` US dollars as `Intl.NumberFormat(locale, { style: "currency", currency: "USD",
 /// minimumFractionDigits, maximumFractionDigits: 2 })` writes them: `$1,234.50`, `1.234,50 $`.
 pub fn usd(n: f64, min_fraction: u8) -> String {
-    t!("intl.currency.usd", value = fraction_digits(n, min_fraction, 2))
+    patch_features::usd_text(t!("intl.currency.usd", value = fraction_digits(n, min_fraction, 2)))
 }
 
 /// `n` bytes as Desktop's file viewer writes a file's size (`formatBytes`, artifact-view.tsx):

@@ -362,6 +362,7 @@ pub(super) fn scan_hints(s: &str) -> MarkdownHints {
         has_link: has_img || b.contains(&b'[') || s.contains("://") || s.contains("www."),
         has_ses_raw: s.contains("session-raw:"),
         has_fence: s.contains("```") || s.contains("~~~"),
+        has_math: rune_kit::math::may_have_math(s),
     }
 }
 

@@ -1,12 +1,15 @@
-//! Fork-owned timeline additions: code-color toolbar control and footer agent label.
+//! Fork-owned timeline additions: code-color toolbar control, math-block hover copy, and footer agent label.
+
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use opencode_kit::model::{self, Message, Transcript};
-use rune::{El, Tx, row, text};
+use rune::{El, Tx, col, el, icon, row, text};
+use rune_theme_opencode::icons as ic;
 
 use crate::TimelineHost;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
-use crate::style::{INSTANT, UI_SMALL};
+use crate::style::{HOVER_FADE, INSTANT, UI_SMALL, hover_none};
 
 pub(crate) fn color_button<S: TimelineHost>(p: &Pal, block: String) -> El {
     let scheme = opencode_ui::patch_features::active();
@@ -30,6 +33,44 @@ pub(crate) fn color_button<S: TimelineHost>(p: &Pal, block: String) -> El {
         .on_press(move |s: &mut S, tx: &mut Tx| {
             s.open_code_colors(anchor.clone(), tx);
         })
+}
+
+pub(crate) fn math_block<S: TimelineHost>(
+    p: &Pal,
+    source: &str,
+    ctx: &rune_kit::markdown::FenceContext<'_>,
+    copied: &[String],
+) -> Option<El> {
+    let source = source.trim();
+    let content = opencode_ui::patch_features::math_block(source, ctx, p.timeline_selection)?;
+    let mut h = DefaultHasher::new();
+    (ctx.index, source).hash(&mut h);
+    let key = format!("math-copy-{:016x}", h.finish());
+    let done = copied.contains(&key);
+    let label = opencode_i18n::t!("ui.message.copy");
+    let glyph = icon(if done { &ic::CHECK } else { &ic::OUTLINE_COPY }, 16.0).color(p.icon_muted);
+    let copy = crate::copied::icon_button::<S>(p, "copy", key, done, label, true, glyph, source.to_owned());
+    let backdrop = el()
+        .key("math-actions-bg")
+        .pin(Some(-24.0), Some(-3.0), Some(-3.0), Some(-8.0))
+        .clip_fade_linear(24.0, 0.0, 0.0, 8.0)
+        .inert()
+        .child(el().w_full().h_full().radius(5.0).fill(p.bg_base));
+    let actions = row()
+        .key("math-actions")
+        .gap(2.0)
+        .pin(None, Some(4.0), Some(4.0), None)
+        .child(backdrop)
+        .child(copy);
+    let idle = if hover_none() { 1.0 } else { 0.0 };
+    Some(
+        col()
+            .w_full()
+            .hover_group_focus()
+            .hover_motion(HOVER_FADE, HOVER_FADE)
+            .child(content)
+            .child(actions.group_opacity(idle, 1.0)),
+    )
 }
 
 pub(crate) fn footer_agent(t: &Transcript, ri: usize) -> Option<&str> {

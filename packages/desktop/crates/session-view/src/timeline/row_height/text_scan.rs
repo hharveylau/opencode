@@ -69,6 +69,7 @@ impl TextScan {
             has_link: self.has(FLAG_LINK),
             has_ses_raw: self.has(FLAG_SES_RAW),
             has_fence: self.has(FLAG_FENCE),
+            has_math: self.has(FLAG_MATH),
         }
     }
 }
