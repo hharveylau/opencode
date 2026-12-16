@@ -90,7 +90,7 @@ jobs:
     strategy:
       matrix:
         arch: [x64, arm64]
-    runs-on: ${{ inputs.os == 'linux' && (matrix.arch == 'x64' && 'blacksmith-16vcpu-ubuntu-2404' || 'blacksmith-16vcpu-ubuntu-2404-arm') || (inputs.os == 'macos' && 'blacksmith-6vcpu-macos-26' || 'blacksmith-16vcpu-windows-2025') }}
+    runs-on: ${{ inputs.os == 'linux' && (matrix.arch == 'x64' && 'blacksmith-16vcpu-ubuntu-2404' || 'blacksmith-16vcpu-ubuntu-2404-arm') || (inputs.os == 'macos' && 'blacksmith-6vcpu-macos-26' || 'windows-2025') }}
     timeout-minutes: 120
     outputs:
       digest_x64: ${{ steps.digest.outputs.digest_x64 }}
@@ -222,19 +222,18 @@ jobs:
         shell: bash
         run: apps/desktop/scripts/set-crate-version.sh "$PWD" "$OPENCODE_RUNE_VERSION"
 
-      - name: Build unsigned Windows desktop stage
+      - name: Build Windows desktop packages
         if: inputs.os == 'windows'
         working-directory: packages/desktop
         shell: pwsh
         env:
           ARCH: ${{ matrix.arch }}
           WIN_PROFILE: ${{ inputs.channel == 'latest' && 'release' || 'release-thin' }}
-          OPENCODE_RUNE_BUNDLE_CLI: "0"
+          OPENCODE_RUNE_BUNDLE_CLI: "1"
         run: |
-          Add-Type -AssemblyName System.IO.Compression.FileSystem
-          apps/installer/scripts/package.ps1 -Out "$env:RUNNER_TEMP/stage" -Arch $env:ARCH -Profile $env:WIN_PROFILE -StageOnly
+          apps/installer/scripts/package.ps1 -Out "$env:RUNNER_TEMP/raw" -Arch $env:ARCH -Profile $env:WIN_PROFILE
           New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP/out" | Out-Null
-          [IO.Compression.ZipFile]::CreateFromDirectory("$env:RUNNER_TEMP\stage\stage", "$env:RUNNER_TEMP\out\unsigned-desktop-windows-$env:ARCH.zip", [IO.Compression.CompressionLevel]::Fastest, $false)
+          Copy-Item -Path "$env:RUNNER_TEMP/raw/OpenCode-Rune-*-windows-$env:ARCH*" -Destination "$env:RUNNER_TEMP/out"
 
       - id: upload
         uses: ./.github/release/upload

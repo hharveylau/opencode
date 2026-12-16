@@ -1,0 +1,30 @@
+name: desktop-fork
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Rune version"
+        required: false
+        default: "0.0.0-dev-1"
+        type: string
+      channel:
+        description: "Channel"
+        required: false
+        default: "dev"
+        type: choice
+        options:
+          - dev
+          - latest
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    uses: ./.github/workflows/_build-desktop.yml
+    with:
+      os: windows
+      sha: ${{ github.sha }}
+      version: ${{ inputs.version }}
+      channel: ${{ inputs.channel }}
