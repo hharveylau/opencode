@@ -46,7 +46,7 @@ pub(super) fn decode_text_svg(cache: &ImageCache, bytes: &Arc<[u8]>, dark: bool)
 fn prepare_svg(bytes: &[u8], dark: bool) -> Option<Vec<u8>> {
     let source = std::str::from_utf8(bytes).ok()?;
     let content_ranges = style_content_ranges(source);
-    let attr_ranges = style_attr_ranges(source, &content_ranges);
+    let attr_ranges = attribute_value_ranges(source, &content_ranges);
     let mut styles: Vec<String> = content_ranges
         .iter()
         .map(|&(start, end)| flatten_color_scheme_media(&source[start..end], dark))
@@ -55,7 +55,10 @@ fn prepare_svg(bytes: &[u8], dark: bool) -> Option<Vec<u8>> {
     for style in &styles {
         collect_custom_properties(style, &mut vars);
     }
-    for &(start, end) in &attr_ranges {
+    for &(start, end, is_style) in &attr_ranges {
+        if !is_style {
+            continue;
+        }
         collect_declarations(&source[start..end], |prop, value| {
             let prop = prop.trim();
             if prop.starts_with("--") {
@@ -71,7 +74,7 @@ fn prepare_svg(bytes: &[u8], dark: bool) -> Option<Vec<u8>> {
         .zip(styles)
         .map(|(&(start, end), style)| (start, end, style))
         .collect();
-    for (start, end) in attr_ranges {
+    for &(start, end, _) in &attr_ranges {
         let rewritten = rewrite_css_vars(&source[start..end], &vars, 0);
         if rewritten.as_str() != &source[start..end] {
             replacements.push((start, end, rewritten));
@@ -184,43 +187,107 @@ fn style_content_ranges(source: &str) -> Vec<(usize, usize)> {
     ranges
 }
 
-fn style_attr_ranges(source: &str, style_ranges: &[(usize, usize)]) -> Vec<(usize, usize)> {
+/// Value ranges for every attribute outside `<style>` content, flagged when the attribute is
+/// `style`. Presentation attributes can carry `var(...)` too (`<path fill="var(--s-muted)">`);
+/// Rune rejects them as paint values and falls back to black, so they are resolved alongside CSS.
+fn attribute_value_ranges(source: &str, style_ranges: &[(usize, usize)]) -> Vec<(usize, usize, bool)> {
     let bytes = source.as_bytes();
     let mut ranges = Vec::new();
-    let mut search = 0usize;
-    while let Some(found) = find_ascii_ci(bytes, b"style", search) {
-        let before = found.checked_sub(1).and_then(|i| bytes.get(i)).copied();
-        if !before.is_some_and(|b| b.is_ascii_whitespace()) || style_ranges.iter().any(|&(a, b)| found >= a && found < b) {
-            search = found + 5;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if let Some(&(_, end)) = style_ranges.iter().find(|&&(start, end)| i >= start && i < end) {
+            i = end;
             continue;
         }
-        let mut at = found + 5;
-        while at < bytes.len() && bytes[at].is_ascii_whitespace() {
-            at += 1;
-        }
-        if bytes.get(at) != Some(&b'=') {
-            search = at;
+        if bytes[i] != b'<' {
+            i += 1;
             continue;
         }
-        at += 1;
-        while at < bytes.len() && bytes[at].is_ascii_whitespace() {
-            at += 1;
-        }
-        let Some(&quote @ (b'"' | b'\'')) = bytes.get(at) else {
-            search = at;
+        if bytes[i..].starts_with(b"<!--") {
+            i = find_ascii_ci(bytes, b"-->", i + 4).map_or(bytes.len(), |end| end + 3);
             continue;
-        };
-        at += 1;
-        let start = at;
-        while at < bytes.len() && bytes[at] != quote {
-            at += 1;
         }
-        if at < bytes.len() {
-            ranges.push((start, at));
-            search = at + 1;
-        } else {
-            break;
+        if bytes[i..].starts_with(b"<![CDATA[") {
+            i = find_ascii_ci(bytes, b"]]>", i + 9).map_or(bytes.len(), |end| end + 3);
+            continue;
         }
+        if bytes.get(i + 1) == Some(&b'?') {
+            i = find_ascii_ci(bytes, b"?>", i + 2).map_or(bytes.len(), |end| end + 2);
+            continue;
+        }
+        if bytes.get(i + 1) == Some(&b'!') {
+            i = find_byte(bytes, b'>', i + 2).map_or(bytes.len(), |end| end + 1);
+            continue;
+        }
+        let mut j = i + 1;
+        while j < bytes.len() && !bytes[j].is_ascii_whitespace() && !matches!(bytes[j], b'>' | b'/' | b'=') {
+            j += 1;
+        }
+        let mut tag_closed = false;
+        while j < bytes.len() {
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j >= bytes.len() {
+                break;
+            }
+            if bytes[j] == b'>' {
+                j += 1;
+                tag_closed = true;
+                break;
+            }
+            if bytes[j] == b'/' {
+                j += 1;
+                continue;
+            }
+            let name_start = j;
+            while j < bytes.len()
+                && !bytes[j].is_ascii_whitespace()
+                && !matches!(bytes[j], b'=' | b'>' | b'/' | b'"' | b'\'')
+            {
+                j += 1;
+            }
+            if j == name_start {
+                j += 1;
+                continue;
+            }
+            let name_end = j;
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if bytes.get(j) != Some(&b'=') {
+                continue;
+            }
+            j += 1;
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            let Some(&first) = bytes.get(j) else { break };
+            if first == b'"' || first == b'\'' {
+                let start = j + 1;
+                let mut end = start;
+                while end < bytes.len() && bytes[end] != first {
+                    end += 1;
+                }
+                if end >= bytes.len() {
+                    j = bytes.len();
+                    break;
+                }
+                let is_style = bytes[name_start..name_end].eq_ignore_ascii_case(b"style");
+                ranges.push((start, end, is_style));
+                j = end + 1;
+            } else {
+                let start = j;
+                while j < bytes.len() && !bytes[j].is_ascii_whitespace() && !matches!(bytes[j], b'>' | b'/') {
+                    j += 1;
+                }
+                if j > start {
+                    let is_style = bytes[name_start..name_end].eq_ignore_ascii_case(b"style");
+                    ranges.push((start, j, is_style));
+                }
+            }
+        }
+        i = if tag_closed { j } else { bytes.len() };
     }
     ranges
 }
@@ -498,7 +565,13 @@ fn find_byte(bytes: &[u8], needle: u8, from: usize) -> Option<usize> {
 }
 
 fn find_ascii_ci(bytes: &[u8], needle: &[u8], from: usize) -> Option<usize> {
-    let end = bytes.len().saturating_sub(needle.len()) + 1;
+    if needle.is_empty() {
+        return (from <= bytes.len()).then_some(from);
+    }
+    let end = bytes.len().checked_sub(needle.len())? + 1;
+    if from >= end {
+        return None;
+    }
     (from..end).find(|&i| bytes[i..i + needle.len()].eq_ignore_ascii_case(needle))
 }
 
