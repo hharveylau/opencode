@@ -161,6 +161,8 @@ pub struct MdStore {
     dark: Cell<bool>,
     /// Bumped on appearance changes so in-flight worker results for an older palette are dropped.
     appearance_epoch: Cell<u64>,
+    #[cfg(not(target_arch = "wasm32"))]
+    svg_cache: Arc<super::cache::svg::SvgCache>,
     #[cfg(target_arch = "wasm32")]
     visibility: Cell<VisibilityMode>,
     #[cfg(target_arch = "wasm32")]
@@ -184,6 +186,8 @@ impl Default for MdStore {
             display: Cell::new(Retention::seeded()),
             dark: Cell::new(crate::style::dark()),
             appearance_epoch: Cell::new(0),
+            #[cfg(not(target_arch = "wasm32"))]
+            svg_cache: Arc::new(super::cache::svg::SvgCache::default()),
             #[cfg(target_arch = "wasm32")]
             visibility: Cell::new(VisibilityMode::Visible),
             #[cfg(target_arch = "wasm32")]
@@ -207,6 +211,11 @@ fn notify_landed(version: &AtomicU64, landed: &AtomicBool, waker: Option<&Waker>
 }
 
 impl MdStore {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn with_svg_cache(svg_cache: Arc<super::cache::svg::SvgCache>) -> Self {
+        Self { svg_cache, ..Self::default() }
+    }
+
     /// Approximate map-table, key, and failure-message overhead owned by `MdStore`, strictly
     /// excluding encoded image payloads (reported under `app.media.md_bytes`) and decoded pixels.
     pub(super) fn table_overhead_bytes(&self) -> usize {
@@ -297,6 +306,8 @@ impl MdStore {
                 let _ = slot.demote();
             }
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.svg_cache.retain_dark(dark);
         self.version.fetch_add(1, Ordering::AcqRel);
         self.landed.store(true, Ordering::Release);
         true
@@ -476,12 +487,22 @@ impl MdStore {
         let cur_frame = self.clock.protect_frame().unwrap_or(0);
         let mut last = None;
         let epoch = self.appearance_epoch.get();
+        let mut svg_font_epoch = None;
         for (source, read_epoch, read) in fetched {
             if read_epoch != epoch {
                 continue;
             }
             let slot = match read {
-                Ok(l) => Slot::Decoding { image: l.image, bytes: l.bytes, size: l.size, thumb: l.thumb, last_used: now, last_frame: cur_frame, live: Arc::new(()) },
+                Ok(l) => {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if is_svg_bytes(&l.bytes) && l.thumb.font_epoch() != 0 {
+                        let current = *svg_font_epoch.get_or_insert_with(super::cache::svg::current_font_epoch);
+                        if Some(l.thumb.font_epoch()) != current {
+                            continue;
+                        }
+                    }
+                    Slot::Decoding { image: l.image, bytes: l.bytes, size: l.size, thumb: l.thumb, last_used: now, last_frame: cur_frame, live: Arc::new(()) }
+                }
                 Err(reason) => Slot::Failed(reason),
             };
             last = Some(source.clone());
@@ -505,11 +526,14 @@ impl MdStore {
             let (landed, version) = (self.landed.clone(), self.version.clone());
             #[cfg(target_arch = "wasm32")]
             let worker_vis = self.worker_visibility.clone();
-            *self.cache.borrow_mut() = Some(Arc::new(ImageCache::new(Arc::new(move || {
+            let images = Arc::new(ImageCache::new(Arc::new(move || {
                 #[cfg(target_arch = "wasm32")]
                 if *worker_vis.lock().unwrap_or_else(|e| e.into_inner()) == VisibilityMode::Hidden { return; }
                 notify_landed(&version, &landed, Some(&waker));
-            }))));
+            })));
+            #[cfg(not(target_arch = "wasm32"))]
+            super::cache::svg::register(&images, &self.svg_cache);
+            *self.cache.borrow_mut() = Some(images);
         }
         self.cache.borrow().clone()
     }

@@ -9,8 +9,8 @@ use super::budget::{
     GLOBAL_PIXEL_BUDGET, GLOBAL_REF_BYTES_BUDGET, PeerScope, Pin, Residency,
 };
 use super::cache::{
-    self, Retention, assistant_max_pt, dimensions, display_scale, scaled_weight, slice_max_pt,
-    target_px,
+    self, Retention, assistant_max_pt, dimensions, display_scale, is_svg_bytes, scaled_weight,
+    slice_max_pt, svg_raster_weight, svg_thumb_target, target_px,
 };
 use super::{MediaGarbage, MediaStore, PreparedImage, decodable, drop_media_garbage};
 
@@ -49,7 +49,9 @@ pub fn prepare_images(messages: &[Message], cache: &ImageCache, dark: bool) -> V
                 continue;
             }
             let size = dimensions(&f.bytes);
-            let w = scaled_weight(size, max_px);
+            let svg = f.mime == "image/svg+xml" || is_svg_bytes(&f.bytes);
+            let target = if svg { svg_thumb_target(size, max_px, scale) } else { max_px };
+            let w = if svg { svg_raster_weight(size, target) } else { scaled_weight(size, max_px) };
             if !prepared.is_empty() && weight + w > cache::PREPARE_PIXEL_BUDGET { continue; }
             weight += w;
             prepared.push(PreparedImage::with_size(cache, f.bytes.clone(), &f.mime, size, max_pt, scale, display, dark));
@@ -87,6 +89,8 @@ impl MediaStore {
             self.markdown.set_residency(Residency::Parked);
             self.clear_viewing();
             self.slot.trim_parked(&self.media);
+            #[cfg(not(target_arch = "wasm32"))]
+            self.svg_cache.clear();
         }
     }
 
@@ -103,12 +107,18 @@ impl MediaStore {
     }
 
     /// Enforces active-session LRU budgets (or parked warm floor for parked background servers).
-    pub fn trim_active(&self) { self.slot.trim_active(&self.media, self.viewing_pin()); }
+    pub fn trim_active(&self) {
+        self.slot.trim_active(&self.media, self.viewing_pin());
+        #[cfg(not(target_arch = "wasm32"))]
+        self.svg_cache.trim_active();
+    }
 
     /// Trims decoded pixels + offscreen refetchable encoded bytes down to rest budgets.
     pub fn rest(&self) {
         if self.slot.clock.is_parked() { self.rest_pixels(); return; }
         self.slot.trim_rest(&self.media, self.viewing_pin());
+        #[cfg(not(target_arch = "wasm32"))]
+        self.svg_cache.trim_rest();
     }
 
     /// Dehydrates departing-tab pixels and trims `MdStore` on tab switch while pinning `pinned` +
@@ -122,15 +132,27 @@ impl MediaStore {
         let viewing = self.viewing_pin();
         let pin = viewing.set(pinned, ref_hashes, inline_keys);
         self.slot.trim_on_tab_switch(&self.media, pin, viewing.md());
+        #[cfg(not(target_arch = "wasm32"))]
+        self.svg_cache.trim_tab_switch();
     }
 
     /// Quiet 5-minute maintenance: trim cold pixels, off-tab refs and native offscreen Markdown sources.
     pub fn trim_maintenance(&self, pinned: &[Attachment], active_ref_hashes: &HashSet<String>) {
         self.slot.trim_maintenance(&self.media, self.viewing_pin(), pinned, active_ref_hashes);
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.slot.clock.is_parked() {
+            self.svg_cache.clear();
+        } else {
+            self.svg_cache.trim_rest();
+        }
     }
 
     /// Drops all decoded CPU pixels across inline, `media:` refs, and markdown pictures.
-    pub fn rest_pixels(&self) { self.slot.rest_pixels(&self.media); }
+    pub fn rest_pixels(&self) {
+        self.slot.rest_pixels(&self.media);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.svg_cache.clear();
+    }
 
     /// `wasm32` tab-hide reclaim: demotes all decoded CPU thumbnail pixels to `0 B`
     /// (`RefSlot::Decoded -> Held`), retains compressed `ref_bytes` only for the active session

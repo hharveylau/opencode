@@ -63,6 +63,9 @@ pub struct MediaStore {
     pub zoom: rune_kit::ImageZoom,
     pub waker: Option<Waker>,
     cache: RefCell<Option<cache::WindowCache>>,
+    /// Shared bounded SVG text raster cache (also used by this store's `MdStore` and page workers).
+    #[cfg(not(target_arch = "wasm32"))]
+    svg_cache: Arc<cache::svg::SvgCache>,
     /// Effective dark appearance the cached SVGs were rasterized for.
     dark: Cell<bool>,
     upgrades: cache::Upgrades,
@@ -77,9 +80,14 @@ pub struct MediaStore {
 impl Default for MediaStore {
     fn default() -> Self {
         let media = Media::default();
+        #[cfg(not(target_arch = "wasm32"))]
+        let svg_cache = Arc::new(cache::svg::SvgCache::default());
+        #[cfg(not(target_arch = "wasm32"))]
+        let markdown = Rc::new(markdown::MdStore::with_svg_cache(svg_cache.clone()));
+        #[cfg(target_arch = "wasm32")]
         let markdown = Rc::new(markdown::MdStore::default());
         let slot = StoreSlot::new(media.state.clone(), markdown.clone());
-        Self { videos: Default::default(), audio: Default::default(), media_ui: Default::default(), viewing: None, header_fade: Default::default(), zoom: Default::default(), waker: None, cache: RefCell::default(), dark: Cell::new(crate::style::dark()), upgrades: cache::Upgrades::default(), media, markdown, slot }
+        Self { videos: Default::default(), audio: Default::default(), media_ui: Default::default(), viewing: None, header_fade: Default::default(), zoom: Default::default(), waker: None, cache: RefCell::default(), #[cfg(not(target_arch = "wasm32"))] svg_cache, dark: Cell::new(crate::style::dark()), upgrades: cache::Upgrades::default(), media, markdown, slot }
     }
 }
 
@@ -163,19 +171,34 @@ pub fn decodable(mime: &str) -> bool {
     matches!(mime, "image/png" | "image/apng" | "image/jpeg" | "image/jpg" | "image/gif" | "image/webp" | "image/avif" | "image/bmp" | "image/x-icon" | "image/vnd.microsoft.icon" | "image/svg+xml")
 }
 
+/// Process-wide `(cache/font metadata, cached font bytes)` attribution for the SVG text cache.
+/// Decoded image pixels remain charged to Rune's image cache breakdown, never double-counted here.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn svg_memory_bytes() -> (usize, usize) { cache::svg::memory_bytes() }
+#[cfg(target_arch = "wasm32")]
+pub fn svg_memory_bytes() -> (usize, usize) { (0, 0) }
+
 impl MediaStore {
     /// Shared `rune::ImageCache` for this store and the server's page workers so identical
     /// attachment bytes decode once across prefetch and timeline (`MdStore` keeps its own cache
     /// with a version-bumping waker for markdown rows).
     pub fn image_cache(&self) -> Arc<ImageCache> {
-        self.cache.borrow_mut()
-            .get_or_insert_with(|| cache::WindowCache::new(self.waker.clone().unwrap_or_else(|| Arc::new(|| {}))))
-            .images.clone()
+        if self.cache.borrow().is_none() {
+            let waker = self.waker.clone().unwrap_or_else(|| Arc::new(|| {}));
+            let cache = cache::WindowCache::new(waker);
+            #[cfg(not(target_arch = "wasm32"))]
+            cache::svg::register(&cache.images, &self.svg_cache);
+            *self.cache.borrow_mut() = Some(cache);
+        }
+        self.cache.borrow().as_ref().map(|c| c.images.clone()).expect("image cache initialized")
     }
 
     pub fn set_waker(&mut self, waker: Waker) {
         self.waker = Some(waker.clone());
-        *self.cache.borrow_mut() = Some(cache::WindowCache::new(waker.clone()));
+        let cache = cache::WindowCache::new(waker.clone());
+        #[cfg(not(target_arch = "wasm32"))]
+        cache::svg::register(&cache.images, &self.svg_cache);
+        *self.cache.borrow_mut() = Some(cache);
         self.markdown.set_waker(waker);
     }
 
@@ -188,6 +211,8 @@ impl MediaStore {
             return false;
         }
         self.markdown.set_dark(dark);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.svg_cache.retain_dark(dark);
         let mut garbage = MediaGarbage::default();
         {
             let mut images = self.slot.images.borrow_mut();
@@ -251,7 +276,10 @@ impl MediaStore {
                 if !decodable(&f.mime) || (f.media.is_none() && f.bytes.is_empty()) || checked >= cache::PREPARE_MAX_IMAGES {
                     continue;
                 }
-                let w = scaled_weight(self.natural_size(f), max_px);
+                let size = self.natural_size(f);
+                let svg = f.mime == "image/svg+xml" || (!f.bytes.is_empty() && is_svg_bytes(&f.bytes));
+                let target = if svg { cache::svg_thumb_target(size, max_px, scale) } else { max_px };
+                let w = if svg { cache::svg_raster_weight(size, target) } else { scaled_weight(size, max_px) };
                 if checked > 0 && weight + w > cache::PREPARE_PIXEL_BUDGET { continue; }
                 checked += 1;
                 weight += w;
@@ -278,12 +306,18 @@ impl MediaStore {
         if self.slot.is_hidden() { return; }
         self.sync_appearance();
         let dark = self.dark.get();
+        #[cfg(not(target_arch = "wasm32"))]
+        let svg_font_epoch = prepared.iter().any(|p| is_svg_bytes(&p.bytes)).then(cache::svg::current_font_epoch).flatten();
         let mut images = self.slot.images.borrow_mut();
         images.retain(|_, e| Arc::strong_count(&e.prepared.bytes) > e.prepared.self_byte_refs());
         let (parked, now) = (self.slot.clock.is_parked(), self.slot.clock.next_tick());
         for p in prepared {
-            // A page worker may have rasterized SVGs for an appearance that just changed.
+            // A page worker may have rasterized SVGs for an appearance/font set that just changed.
             if is_svg_bytes(&p.bytes) && p.dark != dark {
+                continue;
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if is_svg_bytes(&p.bytes) && p.thumb.font_epoch() != 0 && Some(p.thumb.font_epoch()) != svg_font_epoch {
                 continue;
             }
             let mut p = p.clone();
@@ -317,10 +351,31 @@ impl MediaStore {
         }
     }
 
-    /// The image's own shape at most 320×240 points (2× pixels). A ref's shape is known once its
-    /// bytes land; until then it holds a 160×120 box.
+    /// Whether the attachment is an SVG whose sniffed dimensions are already CSS pixels rather
+    /// than 2× raster pixels.
+    fn is_svg_attachment(&self, f: &Attachment) -> bool {
+        if f.mime.eq_ignore_ascii_case("image/svg+xml")
+            || (f.name.len() >= 4 && f.name.as_bytes()[f.name.len() - 4..].eq_ignore_ascii_case(b".svg"))
+        {
+            return true;
+        }
+        if !f.bytes.is_empty() && is_svg_bytes(&f.bytes) {
+            return true;
+        }
+        f.media.as_ref().is_some_and(|hash| self.slot.refs.borrow().get(hash).is_some_and(|s| is_svg_bytes(s.bytes())))
+    }
+
+    /// The image's own shape at most 320×240 points (2× pixels for rasters; SVG natural CSS
+    /// dimensions are already density-independent). A ref's shape is known once its bytes land;
+    /// until then it holds a 160×120 box.
     pub fn thumbnail_size(&self, f: &Attachment) -> (f32, f32) {
-        self.known_size(f, true).map_or((160.0, 120.0), |[w, h]| fit(w as f32 / 2.0, h as f32 / 2.0, 320.0, 240.0))
+        self.known_size(f, true).map_or((160.0, 120.0), |[w, h]| {
+            if self.is_svg_attachment(f) {
+                fit(w as f32, h as f32, 320.0, 240.0)
+            } else {
+                fit(w as f32 / 2.0, h as f32 / 2.0, 320.0, 240.0)
+            }
+        })
     }
 
     /// Natural pixel dimensions from the image header, if known, for the lightbox viewer.
@@ -391,7 +446,13 @@ impl MediaStore {
             };
             if let Some(p) = self.inline_copy(hash) {
                 // Upgrade composer-sized thumbnails (160 pt) to timeline resolution when adopted.
-                let (mut img, mut thumb) = if p.thumb.covers(wanted_px, display) && !(is_svg_bytes(&p.bytes) && p.dark != dark) {
+                #[cfg(not(target_arch = "wasm32"))]
+                let stale_font = is_svg_bytes(&p.bytes)
+                    && p.thumb.font_epoch() != 0
+                    && Some(p.thumb.font_epoch()) != cache::svg::current_font_epoch();
+                #[cfg(target_arch = "wasm32")]
+                let stale_font = false;
+                let (mut img, mut thumb) = if p.thumb.covers(wanted_px, display) && !(is_svg_bytes(&p.bytes) && p.dark != dark) && !stale_font {
                     (p.image.clone(), p.thumb.clone())
                 } else {
                     decode_thumb(&self.image_cache(), &p.bytes, &a.mime, p.size, max_pt, scale, display, dark)

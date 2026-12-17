@@ -5,14 +5,11 @@
 
 mod fetch;
 #[cfg(not(target_arch = "wasm32"))]
-mod svg;
+pub(super) mod svg;
 
-use std::collections::{HashMap, hash_map::Entry};
-use std::hash::BuildHasher;
 use std::sync::{Arc, Mutex};
 
 use rune::{Image, ImageCache, ImageLimits};
-use rustc_hash::FxHashMap;
 
 use super::Fetched;
 pub use fetch::Media;
@@ -296,6 +293,8 @@ enum Resize {
 pub(crate) struct Thumb {
     target: Decode,
     resize: Resize,
+    /// Font-cache epoch used for SVG text rasters (0 for non-text/vector decodes).
+    font_epoch: u64,
 }
 
 enum ResizeEvent<'a> {
@@ -304,6 +303,7 @@ enum ResizeEvent<'a> {
 }
 
 impl Thumb {
+    pub(super) fn font_epoch(&self) -> u64 { self.font_epoch }
     pub(super) fn supports(&self, display: Retention) -> bool { self.target.supports(display) }
 
     pub(super) fn covers(&self, wanted_px: u32, display: Retention) -> bool {
@@ -449,11 +449,7 @@ pub(crate) fn live_weight(image: &Image, encoded_bytes: usize, fallback: usize) 
 /// Content-sniffed SVG / SVGZ check (handles extensionless URLs like shields.io badges).
 pub(crate) fn is_svg_bytes(bytes: &[u8]) -> bool {
     if bytes.starts_with(&[0x1f, 0x8b]) { return true; }
-    let rest = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
-    let Some(i) = rest.iter().position(|b| !b.is_ascii_whitespace()) else { return false };
-    let trimmed = &rest[i..];
-    trimmed.starts_with(b"<")
-        && [b"<svg".as_slice(), b"<?xml", b"<!doctype"].iter().any(|p| trimmed.get(..p.len()).is_some_and(|s| s.eq_ignore_ascii_case(p)))
+    super::sniff::root_is_svg(bytes)
 }
 
 /// Sniffs whether `bytes` is an animated PNG (APNG `acTL` chunk before `IDAT`), animated WebP
@@ -495,19 +491,38 @@ pub(crate) fn md_effective_pt(size: Option<[u32; 2]>, max_pt: f32) -> f32 {
     }
 }
 
-/// Decodes an SVG with app fonts when it carries text, otherwise through Rune's fontless cache.
-fn decode_svg(cache: &ImageCache, bytes: &Arc<[u8]>, dark: bool) -> Image {
-    #[cfg(not(target_arch = "wasm32"))]
-    if let Some(image) = svg::decode_text_svg(cache, bytes, dark) {
-        return image;
+/// Target raster side for an SVG thumbnail: clamp to the requested target and never rasterize a
+/// tiny SVG above its natural CSS size at the current display scale.
+pub(crate) fn svg_thumb_target(size: Option<[u32; 2]>, max_px: u32, scale: f32) -> u32 {
+    let requested = max_px.max(1);
+    let Some([w, h]) = size else { return requested.min(4096) };
+    let longest = w.max(h);
+    if longest == 0 {
+        return requested.min(4096);
     }
-    cache.load(bytes.clone())
+    let native = (longest as f32 * scale).ceil();
+    let cap = if native.is_finite() { native.clamp(1.0, 4096.0) as u32 } else { 4096 };
+    requested.min(cap).max(1)
+}
+
+pub(crate) fn svg_raster_weight(size: Option<[u32; 2]>, target_px: u32) -> usize {
+    let Some([w, h]) = size else { return scaled_weight(None, target_px) };
+    let (w, h) = (f64::from(w.max(1)), f64::from(h.max(1)));
+    let target = f64::from(target_px.max(1));
+    let (nw, nh) = if w >= h {
+        (target, ((h * target) / w).round().clamp(1.0, target))
+    } else {
+        (((w * target) / h).round().clamp(1.0, target), target)
+    };
+    ((nw as usize).saturating_mul(nh as usize).saturating_mul(16) / 3).max(4096)
 }
 
 /// Only still display rasters may release their CPU mips. Keep SVG badges at natural
 /// size and preserve both the streaming and frame-zero-only animation paths.
 pub(super) fn decode_thumb(cache: &ImageCache, bytes: &Arc<[u8]>, mime: &str, size: Option<[u32; 2]>, max_pt: f32, scale: f32, display: Retention, dark: bool) -> (Image, Thumb) {
     let max_px = target_px(max_pt, scale);
+    let is_svg = mime == "image/svg+xml" || is_svg_bytes(bytes);
+    let size = if is_svg { size.or_else(|| dimensions(bytes)) } else { size };
     // A content hit returns the existing handle without adopting this allocation.
     // Sample immediately around the request, not across sniffing or later polling.
     let limited = |limits| {
@@ -515,32 +530,54 @@ pub(super) fn decode_thumb(cache: &ImageCache, bytes: &Arc<[u8]>, mime: &str, si
         let image = cache.load_scaled_with_limits(bytes.clone(), max_pt, scale, limits);
         (image, Arc::strong_count(bytes) > before)
     };
-    let (image, retention, retained_by_rune) = if mime == "image/svg+xml" || is_svg_bytes(bytes) {
-        (decode_svg(cache, bytes, dark), Retention::Fixed, false)
+    let (image, retention, retained_by_rune, weight_px, font_epoch, natural) = if is_svg {
+        let target = svg_thumb_target(size, max_px, scale);
+        #[cfg(not(target_arch = "wasm32"))]
+        let (image, font_epoch, natural) = if let Some(decoded) = svg::decode_text_svg(cache, bytes, dark, size, target) {
+            (decoded.image, decoded.font_epoch, decoded.natural)
+        } else {
+            let size_pt = target as f32 / scale.max(0.01);
+            (cache.load_scaled(bytes.clone(), size_pt, scale), 0, None)
+        };
+        #[cfg(target_arch = "wasm32")]
+        let (image, font_epoch, natural) = {
+            let _ = (dark, target);
+            (cache.load(bytes.clone()), 0, None)
+        };
+        (image, Retention::Fixed, false, target, font_epoch, natural)
     } else if is_animated_bytes(bytes, mime) {
         let (image, retained) = if size.is_some_and(|[w, h]| u64::from(w) * u64::from(h) <= MAX_INLINE_ANIM_PIXELS) {
             limited(ANIM_STREAM_LIMITS)
         } else {
             (cache.load_scaled(bytes.clone(), max_pt, scale), false)
         };
-        (image, Retention::Fixed, retained)
+        (image, Retention::Fixed, retained, max_px, 0, None)
     } else if display == Retention::Gpu {
         let (image, retained) = limited(ImageLimits::new().with_gpu_only(true));
-        (image, display, retained)
+        (image, display, retained, max_px, 0, None)
     } else {
-        (cache.load_scaled(bytes.clone(), max_pt, scale), display, false)
+        (cache.load_scaled(bytes.clone(), max_pt, scale), display, false, max_px, 0, None)
     };
-    let target = Decode { max_px, estimate: scaled_weight(size, max_px), retention, retained_by_rune };
-    (image, Thumb { target, resize: Resize::Direct })
+    let size = natural.or(size);
+    let estimate = if is_svg { svg_raster_weight(size, weight_px) } else { scaled_weight(size, max_px) };
+    let target = Decode { max_px, estimate, retention, retained_by_rune };
+    (image, Thumb { target, resize: Resize::Direct, font_epoch })
 }
 
 /// Decodes an image at full source resolution for the lightbox viewer. Animated GIF/WebP/APNG
 /// payloads use `load_with_limits` with `ANIM_STREAM_LIMITS` (streaming over 4 MiB on native;
-/// capped at 8 MiB eager decode on `wasm32`); SVGs use plain `load`; static rasters release
-/// decoded CPU mips after GPU upload (`with_gpu_only(true)`) on hardware GPU windows.
+/// capped at 8 MiB eager decode on `wasm32`); text SVGs use the cached font-aware rasterizer;
+/// static rasters release decoded CPU mips after GPU upload (`with_gpu_only(true)`) on hardware
+/// GPU windows.
 pub(crate) fn load_full(cache: &ImageCache, bytes: Arc<[u8]>, display: Retention, dark: bool) -> Image {
     if is_svg_bytes(&bytes) {
-        return decode_svg(cache, &bytes, dark);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(decoded) = svg::decode_text_svg(cache, &bytes, dark, dimensions(&bytes), 0) {
+            return decoded.image;
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = dark;
+        return cache.load(bytes);
     }
     if is_animated_bytes(&bytes, "") {
         return cache.load_with_limits(bytes, ANIM_STREAM_LIMITS);
@@ -593,202 +630,10 @@ impl RefSlot {
     }
 }
 
-pub(crate) use super::MediaGarbage;
+mod evict;
 
-/// Clears `map` once it exceeds `MAX_META_ENTRIES` and releases its bucket table.
-pub(crate) fn cap_map<K: Eq + std::hash::Hash, V, S: BuildHasher>(map: &mut HashMap<K, V, S>) {
-    if map.len() > MAX_META_ENTRIES { map.clear(); map.shrink_to_fit(); }
-}
-
-/// Removes every entry matching `is_match` once their count exceeds `max`.
-pub(crate) fn cap_matching<K: Eq + std::hash::Hash, V, S: BuildHasher>(map: &mut HashMap<K, V, S>, max: usize, mut is_match: impl FnMut(&V) -> bool) -> bool {
-    if map.values().filter(|v| is_match(v)).count() > max { map.retain(|_, v| !is_match(v)); true } else { false }
-}
-
-/// Evicts entries from `map` in ascending `key_of` order until `*total <= budget` or no
-/// eligible entry remains, cloning only the selected victim key per iteration.
-pub(crate) fn evict_lru_while<K: Eq + std::hash::Hash + Clone, V, S: BuildHasher, O: Ord + Copy>(
-    map: &mut HashMap<K, V, S>, total: &mut usize, budget: usize,
-    mut key_of: impl FnMut(&K, &V) -> Option<O>,
-    mut evict: impl FnMut(&mut HashMap<K, V, S>, K) -> usize,
-) {
-    while *total > budget {
-        let Some(victim) = map.iter().filter_map(|(k, v)| key_of(k, v).map(|o| (k, o))).min_by_key(|(_, o)| *o).map(|(k, _)| k.clone()) else { break };
-        *total = total.saturating_sub(evict(map, victim));
-    }
-}
-
-/// Releases excess hash-table bucket capacity once a map shrinks well below its allocation.
-pub(crate) fn shrink_map<K: Eq + std::hash::Hash, V, S: BuildHasher>(map: &mut HashMap<K, V, S>, floor: usize) {
-    if map.capacity() > map.len().saturating_mul(2).saturating_add(floor) { map.shrink_to(map.len().max(floor)); }
-}
-
-/// Drops inline cache entries that have no external `Attachment` references left, discounting
-/// internal clones shared with `refs` or demoted `Fetched::Ready` slots (which otherwise pinned
-/// promoted composer pastes in `images` forever).
-pub(crate) fn prune_orphan_inline(
-    images: &mut FxHashMap<(usize, usize), super::InlineEntry>, refs: &FxHashMap<String, RefSlot>,
-    media_state: &Mutex<FxHashMap<String, Fetched>>, garbage: &mut MediaGarbage,
-) {
-    if images.is_empty() { return; }
-    let needs_ref_scan = !refs.is_empty() && images.values().any(|e| {
-        let (own, c) = (e.prepared.self_byte_refs(), Arc::strong_count(&e.prepared.bytes));
-        // A paste maps to one content hash: its slot, reload source and Ready clone.
-        c > own && c <= own + 3
-    });
-    if !needs_ref_scan {
-        garbage.inlines.extend(images.extract_if(|_, e| Arc::strong_count(&e.prepared.bytes) <= e.prepared.self_byte_refs()).map(|(_, e)| e));
-        return;
-    }
-    let state = media_state.lock().unwrap_or_else(|e| e.into_inner());
-    garbage.inlines.extend(images.extract_if(|_, e| {
-        let own = e.prepared.self_byte_refs();
-        let count = Arc::strong_count(&e.prepared.bytes);
-        if count <= own { return true; }
-        let mut in_refs = 0;
-        let mut sources = rustc_hash::FxHashSet::default();
-        for s in refs.values().filter(|s| Arc::ptr_eq(s.bytes(), &e.prepared.bytes)) {
-            in_refs += 1;
-            if let RefSlot::Decoded { image, thumb, .. } = s {
-                for source in thumb.sources(image) {
-                    if !e.prepared.thumb.sources(&e.prepared.image).any(|img| img.id() == source.id()) {
-                        sources.insert(source.id());
-                    }
-                }
-            }
-        }
-        if in_refs == 0 { return false; }
-        let in_ready = state.values().filter(|v| matches!(v, Fetched::Ready(b) if Arc::ptr_eq(b, &e.prepared.bytes))).count();
-        count <= own + in_refs + sources.len() + in_ready
-    }).map(|(_, e)| e));
-}
-
-/// Looks up an inline entry whose SHA-256 matches `hash`, removing it on transfer when no
-/// external `Attachment` still owns its bytes so `images` and `refs` do not pin each other.
-pub(crate) fn take_inline_copy(
-    images: &mut FxHashMap<(usize, usize), super::InlineEntry>, shas: &mut FxHashMap<rune::ImageId, String>, hash: &str,
-) -> Option<super::PreparedImage> {
-    use sha2::{Digest, Sha256};
-    cap_map(shas);
-    let key = images.iter().find_map(|(&k, e)| {
-        let digest = shas.entry(e.prepared.image.id()).or_insert_with(|| format!("{:x}", Sha256::digest(&e.prepared.bytes)));
-        (digest == hash).then_some(k)
-    })?;
-    let Entry::Occupied(occ) = images.entry(key) else { return None };
-    if Arc::strong_count(&occ.get().prepared.bytes) > occ.get().prepared.self_byte_refs() { return Some(occ.get().prepared.clone()); }
-    let e = occ.remove();
-    shas.remove(&e.prepared.image.id());
-    Some(e.prepared)
-}
-
-/// Shrinks `MediaStore`'s auxiliary hash tables back toward `floor`.
-pub(crate) fn shrink_store_tables(
-    images: &mut FxHashMap<(usize, usize), super::InlineEntry>, refs: &mut FxHashMap<String, RefSlot>,
-    ref_sizes: &mut FxHashMap<String, [u32; 2]>, shas: &mut FxHashMap<rune::ImageId, String>, floor: usize,
-) {
-    shrink_map(images, floor);
-    shrink_map(refs, floor);
-    shrink_map(ref_sizes, floor);
-    shrink_map(shas, floor);
-}
-
-fn shown_in_slice(files: &[opencode_kit::model::Attachment]) -> usize {
-    files.iter().filter(|f| super::shows(std::slice::from_ref(f))).count()
-}
-
-/// Thumbnail target logical size for a slice of attachments (320 pt for a lone image tile,
-/// matching `thumbnail_size`; 480 pt for multi-image bento grids).
-pub(crate) fn slice_max_pt(files: &[opencode_kit::model::Attachment]) -> f32 { if shown_in_slice(files) == 1 { SINGLE_THUMB_MAX_PT } else { THUMB_MAX_PT } }
-
-/// Thumbnail target logical size across an assistant message's tool parts (320 pt only when the
-/// whole message holds 1 shown image, since sibling tool calls merge into one bento gallery).
-pub(crate) fn assistant_max_pt(parts: &[opencode_kit::model::Part]) -> f32 {
-    let count: usize = parts.iter().filter_map(|p| match p { opencode_kit::model::Part::Tool(t) => Some(shown_in_slice(t.files())), _ => None }).sum();
-    if count == 1 { SINGLE_THUMB_MAX_PT } else { THUMB_MAX_PT }
-}
-
-/// Whether `last_frame` is the current or immediately preceding render frame (protects later
-/// visible rows that have not yet run on frame `N` when an earlier row triggers eviction).
-pub(crate) fn is_recent_frame(last_frame: u64, cur_frame: Option<u64>) -> bool {
-    cur_frame.is_some_and(|cur| last_frame > 0 && last_frame.saturating_add(1) >= cur)
-}
-
-/// Total decoded CPU pixel weight across inline attachments and `media:` refs.
-pub(crate) fn pixel_bytes(images: &FxHashMap<(usize, usize), super::InlineEntry>, refs: &FxHashMap<String, RefSlot>) -> usize {
-    images.values().map(super::InlineEntry::weight).fold(0usize, usize::saturating_add)
-        .saturating_add(refs.values().map(RefSlot::pixel_weight).fold(0usize, usize::saturating_add))
-}
-
-/// The tab switch fast path must use the same byte and minimum-handle charges as eviction.
-pub(super) fn reload_bytes(images: &FxHashMap<(usize, usize), super::InlineEntry>, refs: &FxHashMap<String, RefSlot>) -> usize {
-    images.values().map(|e| e.prepared.reload_charge())
-        .chain(refs.values().map(RefSlot::reload_charge)).fold(0usize, usize::saturating_add)
-}
-
-/// Total retained encoded bytes across `media:` ref slots.
-pub(crate) fn ref_bytes(refs: &FxHashMap<String, RefSlot>) -> usize { refs.values().map(|s| s.bytes().len()).sum() }
-
-/// Evicts least-recently-used decoded thumbnails across `images` and `refs` until total decoded
-/// pixel weight fits `budget`, never evicting `pin` or any image touched on `cur_frame`.
-pub(crate) fn evict_pixels(
-    images: &mut FxHashMap<(usize, usize), super::InlineEntry>, refs: &mut FxHashMap<String, RefSlot>,
-    budget: usize, pin: super::budget::Pin<'_>, cur_frame: Option<u64>, garbage: &mut MediaGarbage,
-) -> Vec<(String, Arc<[u8]>)> {
-    let (mut total, mut demoted) = (pixel_bytes(images, refs), Vec::new());
-    let mut reload = reload_bytes(images, refs);
-    let reload_limit = if budget == 0 { 0 } else { super::budget::RELOAD_BYTES };
-    while total > budget || reload > reload_limit {
-        let trim_reload = reload > reload_limit;
-        let oldest_inline = images.iter()
-            .filter(|(_, e)| {
-                let has_reload = e.prepared.reload_charge() > 0;
-                (trim_reload && has_reload) || (total > budget && (!has_reload || e.weight() > 0))
-            })
-            .filter(|(k, e)| !pin.matches_inline(**k) && !is_recent_frame(e.last_frame, cur_frame))
-            .min_by_key(|(_, e)| e.last_used).map(|(&k, e)| (k, e.last_used));
-        let oldest_ref = refs.iter()
-            .filter(|(_, s)| (trim_reload && s.reload_charge() > 0) || (total > budget && s.pixel_weight() > 0))
-            .filter(|(k, s)| !pin.matches_ref(k.as_str()) && !is_recent_frame(s.last_frame(), cur_frame))
-            .min_by_key(|(_, s)| s.last_used()).map(|(k, s)| (k.clone(), s.last_used()));
-        if let Some((k, ti)) = oldest_inline
-            && oldest_ref.as_ref().is_none_or(|(_, tr)| ti <= *tr)
-        {
-            if let Some(removed) = images.remove(&k) {
-                reload = reload.saturating_sub(removed.prepared.reload_charge());
-                total = total.saturating_sub(removed.weight());
-                garbage.inlines.push(removed);
-            }
-        } else if let Some((hash, _)) = oldest_ref {
-            if let Some(slot) = refs.get_mut(&hash) {
-                reload = reload.saturating_sub(slot.reload_charge());
-                let Some((freed, image)) = slot.demote() else { break };
-                total = total.saturating_sub(freed);
-                garbage.images.push(image);
-                demoted.push((hash, slot.bytes().clone()));
-            }
-        } else {
-            break;
-        }
-    }
-    demoted
-}
-
-/// Evicts oldest encoded `media:` ref entries once total cached ref bytes exceed `budget`,
-/// preferring `Held` entries and never evicting `pin` or any entry touched on `cur_frame`.
-pub(crate) fn evict_ref_bytes(
-    refs: &mut FxHashMap<String, RefSlot>, budget: usize, pin: super::budget::Pin<'_>,
-    cur_frame: Option<u64>, garbage: &mut MediaGarbage,
-) -> Vec<String> {
-    let (mut total, mut dropped) = (ref_bytes(refs), Vec::new());
-    evict_lru_while(
-        refs, &mut total, budget,
-        |k, s| (!pin.matches_ref(k.as_str()) && !is_recent_frame(s.last_frame(), cur_frame)).then(|| (s.reload_charge() > 0 || s.pixel_weight() > 0, s.last_used())),
-        |map, hash| map.remove(&hash).map_or(0, |slot| {
-            let len = slot.bytes().len();
-            garbage.refs.push(slot);
-            dropped.push(hash);
-            len
-        }),
-    );
-    dropped
-}
+pub(crate) use evict::{
+    assistant_max_pt, cap_map, cap_matching, evict_lru_while, evict_pixels, evict_ref_bytes,
+    is_recent_frame, pixel_bytes, prune_orphan_inline, ref_bytes, reload_bytes, shrink_map,
+    shrink_store_tables, slice_max_pt, take_inline_copy,
+};

@@ -20,6 +20,9 @@ use crate::App;
 /// prompt-history static caches.
 pub(super) fn collect(app: &App, (custom_diff_bytes, tree_tls_bytes): (usize, usize), push: &mut impl FnMut(&'static str, usize)) {
     let slots = &app.kernel.slots;
+    let (svg_meta, svg_fonts) = session_view::images::svg_memory_bytes();
+    push("app.media.svg_cache_meta", svg_meta);
+    push("app.media.svg_fonts", svg_fonts);
     push("app.session.reply_media", slots.try_untracked(&crate::session::media::INDEX).map_or(0, |s| s.estimated_bytes()));
     push(
         "app.plugins.custom_diffs",
