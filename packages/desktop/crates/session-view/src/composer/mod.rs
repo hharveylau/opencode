@@ -246,8 +246,22 @@ pub fn is_stop_shortcut_tx(ev: &KeyEvent, tx: &Tx) -> bool { crate::keymap::Bind
 /// end, in `icon-icon-muted` (`icon-icon-base` while `open`). Its keyboard ring sits 2 inside it
 /// (`editor.css:70-73`).
 pub fn ghost_with(p: &Pal, key: &str, label: El, chevron: bool, open: bool) -> El {
+    ghost_with_tint(p, key, label, chevron, open, None)
+}
+
+/// [`ghost_with`] with an optional fork-owned solid agent fill: the pill keeps the agent's fill
+/// (toned while open) and paints its chevron in the contrasting ink.
+pub(crate) fn ghost_with_tint(
+    p: &Pal,
+    key: &str,
+    label: El,
+    chevron: bool,
+    open: bool,
+    tint: Option<crate::patch_features::AgentPaint>,
+) -> El {
     let room = chevron;
-    row()
+    let ink = tint.map_or(if open { p.icon } else { p.icon_muted }, |a| a.ink);
+    let b = row()
         .key(key)
         .role("button")
         .h(28.0)
@@ -256,12 +270,16 @@ pub fn ghost_with(p: &Pal, key: &str, label: El, chevron: bool, open: bool) -> E
         .gap(4.0)
         .center_y()
         .radius(6.0)
-        .hover(p.hover)
+        .hover(if open && tint.is_some() { Color::TRANSPARENT } else { p.hover })
         .press(p.pressed)
         .hover_motion(crate::style::INSTANT, crate::style::INSTANT)
         .focus_inset(p)
         .child(label)
-        .children(room.then(|| icon(&ic::CHEVRON_DOWN, 16.0).key("chevron").color(if open { p.icon } else { p.icon_muted }).opacity_motion(crate::style::INSTANT)))
+        .children(room.then(|| icon(&ic::CHEVRON_DOWN, 16.0).key("chevron").color(ink).opacity_motion(crate::style::INSTANT)));
+    match tint {
+        Some(a) => b.fill(if open { a.open_fill(p) } else { a.fill }),
+        None => b,
+    }
 }
 
 /// The `/` between a provider and its model (`slash.css`): the neighbouring text's size and

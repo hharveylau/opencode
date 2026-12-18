@@ -14,7 +14,6 @@ use opencode_ui::tab::TabExt;
 use opencode_kit::model::{self, SessionInfo, Transcript};
 use crate::palette::{Elevate as _, Pal, pal};
 use crate::{App, Route, TabStatus};
-use crate::pickers::Kind;
 
 mod chrome;
 mod composer;

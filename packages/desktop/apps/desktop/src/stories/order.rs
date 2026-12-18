@@ -10,6 +10,7 @@ pub(crate) const ORDER: &[&str] = &[
     "Composer/Dictation",
     "Composer/History",
     "Composer/Pickers",
+    "Composer/Agent colors",
     "Pickers/Model picker",
     "Pickers/Model presets",
     "Pickers/Model presets, one list",

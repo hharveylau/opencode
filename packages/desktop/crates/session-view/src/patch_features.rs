@@ -1,15 +1,58 @@
-//! Fork-owned timeline additions: code-color toolbar control, math-block hover copy, and footer agent label.
+//! Fork-owned timeline additions: code-color toolbar control, math-block hover copy, footer agent
+//! label, and solid-fill agent picker colors.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use opencode_kit::model::{self, Message, Transcript};
-use rune::{El, Tx, col, el, icon, row, text};
+use rune::{Color, El, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
 use crate::TimelineHost;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
 use crate::style::{HOVER_FADE, INSTANT, UI_SMALL, hover_none};
+
+/// Option C · Solid fill: every agent picker row, trigger, compact tile and checkmark is painted
+/// by its position in the picker's agent list, cycling a fixed three-colour palette (cyan, amber,
+/// violet) and wrapping back to cyan; no agent ID or name is matched. Fixed by the fork rather
+/// than the theme.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct AgentPaint {
+    pub fill: Color,
+    pub ink: Color,
+}
+
+impl AgentPaint {
+    /// The resting fill toned by the theme's pressed overlay while the picker is open, so the
+    /// trigger keeps its agent color instead of turning the neutral grey pressed fill.
+    pub(crate) fn open_fill(self, p: &Pal) -> Color {
+        crate::palette::over(self.fill, p.pressed, p.pressed.a)
+    }
+
+    /// The menu's 18 pt agent swatch, rounded 5 pt.
+    pub(crate) fn tile(self) -> El {
+        el().key("agent-swatch").size(18.0, 18.0).radius(5.0).fill(self.fill)
+    }
+}
+
+/// Dark and light fill / ink pairs in palette order: cyan, amber, violet.
+const DARK: [(&str, &str); 3] = [
+    ("#75D8CF", "#06211F"),
+    ("#EFB85A", "#2A1904"),
+    ("#BBA0F6", "#21143D"),
+];
+const LIGHT: [(&str, &str); 3] = [
+    ("#0F7C75", "#FFFFFF"),
+    ("#A96505", "#FFFFFF"),
+    ("#6840B8", "#FFFFFF"),
+];
+
+/// The paint for an agent at `position` in the picker's agent list, wrapping every three agents.
+pub(crate) fn agent_paint(p: &Pal, position: usize) -> AgentPaint {
+    let (fill, ink) = if p.dark { DARK[position % DARK.len()] } else { LIGHT[position % LIGHT.len()] };
+    let hex = |value: &str| rune::color::hex(value).unwrap_or(Color::TRANSPARENT);
+    AgentPaint { fill: hex(fill), ink: hex(ink) }
+}
 
 pub(crate) fn color_button<S: TimelineHost>(p: &Pal, block: String) -> El {
     let scheme = opencode_ui::patch_features::active();

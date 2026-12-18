@@ -1,6 +1,6 @@
 ---
 name: patch-features
-description: Maintain this fork's Rune desktop features and keep them easy to rebase. Use when changing code colors, MLIR/shell highlighting, the response-footer agent prefix, SVG text rendering, or any fork-only integration; newly implemented patch features must be added to this skill.
+description: Maintain this fork's Rune desktop features and keep them easy to rebase. Use when changing code colors, MLIR/shell highlighting, the response-footer agent prefix, SVG text rendering, agent-picker colors, or any fork-only integration; newly implemented patch features must be added to this skill.
 ---
 
 # Patch Features
@@ -45,6 +45,19 @@ Fork-specific features are deliberately kept separate from upstream OpenCode int
 - The label is the stored agent ID capitalized with `opencode_kit::model::capitalize`, matching the agent picker.
 - The agent stays visible in narrow layout; model/variant may disappear.
 - Agent changes are included in the footer memo hash. Missing/empty agent adds no separator.
+
+### Agent picker solid fill colors
+
+- Every agent gets Option C · Solid fill by its position in the picker's agent list, with no agent name or ID matching anywhere: position 0 = cyan, 1 = amber, 2 = violet, 3 = cyan again, and so on, wrapping every three agents. Custom agents past the built-ins continue the cycle.
+- Fixed fill / ink pairs by palette darkness (`Pal::dark`), owned by the fork rather than theme assets:
+  - Dark: palette[0] `#75D8CF` / `#06211F`; palette[1] `#EFB85A` / `#2A1904`; palette[2] `#BBA0F6` / `#21143D`.
+  - Light: palette[0] `#0F7C75` / `#FFFFFF`; palette[1] `#A96505` / `#FFFFFF`; palette[2] `#6840B8` / `#FFFFFF`.
+- The pill, compact tile, menu tiles/checkmarks, and narrow drawer all resolve the same picker-list position through `patch_features::agent_paint`.
+- Expanded composer trigger: solid agent pill with ink label and chevron, preserving 28 pt ghost geometry, tooltip/keycaps, press-on-down and focus ring. Hover/press use the theme overlays; the open state uses the agent fill toned by the pressed overlay (never the neutral pressed grey). Model/effort/speed/project triggers stay neutral.
+- Compact `agent_icon` trigger: solid agent-colored 28 pt tile with ink brain glyph; open state keeps the toned agent fill.
+- Agent menus (regular popover and narrow/touch drawer): every agent row leads with an 18 pt (5 pt radius) agent-colored tile; selected rows keep the neutral row highlight and use the agent fill as their checkmark color.
+- Ownership/seams: palette, `AgentPaint`, cycling paint and tile/open-fill helpers live in `crates/session-view/src/patch_features.rs`. Upstream adapter seams are small: `pickers/view.rs` (`agent_trigger`, `agent_position`, `trigger_button`, `wrap_button_face`, `agent_icon_face`, width hug, menu lead/check), `pickers/drawer.rs` (`menu` tile/check), `composer/mod.rs` (`ghost_with_tint` beside `ghost_with`), `opencode-ui/src/popover/mod.rs` (`Opt::check_color` consumed by `finish_option_row`), and the desktop toolbar's agent-ID handoff (`shell/view/composer/toolbar.rs`).
+- Verification: `Composer/Agent colors` story covers Plan/Build/Explain/Custom menu variants (Custom wraps to palette[0]), compact tiles, and a narrow drawer; snapshot with `--playground 'Composer/Agent colors' --variant <name> --scheme dark|light`. Check hover, pressed, open, focus rings, and that other pickers are unchanged.
 
 ### SVG text rendering
 

@@ -178,11 +178,14 @@ fn action<S: PickerHost>(p: &Pal, a: ModelAction) -> El {
 /// The agent's or effort's choices as a drawer's card (`session-mobile-view-options`' look).
 fn menu<S: PickerHost>(s: &S, p: &Pal, kind: Kind) -> El {
     let selected = s.picker_current(kind);
-    s.picker_items().into_iter().fold(
+    s.picker_items().into_iter().enumerate().fold(
         col().key("picker-drawer-menu").w_full().gap(2.0).padding(2.0).radius(6.0).fill(if p.dark { p.layer1 } else { p.bg_base }).elevate(p.raised),
-        |card, item| {
+        |card, (index, item)| {
             let pick = item.key.clone();
             let on = item.key == selected;
+            let agent = (kind == Kind::Agent)
+                .then(|| crate::patch_features::agent_paint(p, index));
+            let check = agent.map_or(p.icon_muted, |a| a.fill);
             card.child(
                 row()
                     .key(format!("option-{}", item.key))
@@ -200,8 +203,9 @@ fn menu<S: PickerHost>(s: &S, p: &Pal, kind: Kind) -> El {
                     .hover(if on { rune::Color::TRANSPARENT } else { p.hover })
                     .hover_motion(INSTANT, INSTANT)
                     .on_press(move |s: &mut S, tx: &mut Tx| s.choose_picker_tx(&pick, tx))
+                    .children(agent.map(crate::patch_features::AgentPaint::tile))
                     .child(text(item.label.clone()).font(MENU).color(p.text).truncate().grow(1.0).shrink().min_w(0.0))
-                    .children(on.then(|| icon(&ic::CHECK, 16.0).color(p.icon_muted).ml(4.0))),
+                    .children(on.then(|| icon(&ic::CHECK, 16.0).color(check).ml(4.0))),
             )
         },
     )

@@ -645,10 +645,6 @@ impl App {
     }
 }
 
-pub(super) fn picker_trigger(s: &App, p: &Pal, kind: Kind, label: &str, color: Color, chevron: bool) -> El {
-    session_view::pickers::view::trigger(s, p, kind, label, color, chevron)
-}
-
 pub(super) fn status_bar(s: &App, p: &Pal, info: Option<&SessionInfo>) -> El {
     let dir = info.map_or(String::new(), |i| s.tilde(crate::servers::runtime::active(s), &i.directory));
     let live = s.live();

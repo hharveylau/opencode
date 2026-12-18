@@ -103,12 +103,10 @@ pub fn model_trigger_badge<S: PickerHost>(s: &S, model_key: &str) -> Option<(Str
 }
 
 #[inline(never)]
-fn trigger_button(p: &Pal, kind: Kind, label: &str, color: Color, chevron: bool, open: bool) -> El {
-    let label = text(label.to_owned())
-        .font(BUTTON)
-        .color(if open { p.text } else { color })
-        .truncate_fade();
-    crate::composer::ghost_with(p, kind.key(), label, chevron, open)
+fn trigger_button(p: &Pal, kind: Kind, label: &str, color: Color, chevron: bool, open: bool, agent: Option<crate::patch_features::AgentPaint>) -> El {
+    let ink = agent.map_or(if open { p.text } else { color }, |a| a.ink);
+    let label = text(label.to_owned()).font(BUTTON).color(ink).truncate_fade();
+    crate::composer::ghost_with_tint(p, kind.key(), label, chevron, open, agent)
 }
 
 /// A toolbar button that opens the `kind` list, labelled with what's picked.
@@ -126,8 +124,19 @@ pub fn trigger<S: PickerHost>(
         p,
         kind,
         label,
-        trigger_button(p, kind, label, color, chevron, open),
+        trigger_button(p, kind, label, color, chevron, open, None),
     )
+}
+
+fn agent_position<S: PickerHost>(s: &S, agent: &str) -> usize {
+    s.pickers().catalog.agents.iter().position(|a| a == agent).unwrap_or(0)
+}
+
+/// The Agent picker's toolbar button, colored by the agent's position in the picker's list.
+pub fn agent_trigger<S: PickerHost>(s: &S, p: &Pal, agent: &str, label: &str, color: Color, chevron: bool) -> El {
+    let open = s.pickers().open() == Some(Kind::Agent);
+    let paint = crate::patch_features::agent_paint(p, agent_position(s, agent));
+    wrap(s, p, Kind::Agent, label, trigger_button(p, Kind::Agent, label, color, chevron, open, Some(paint)))
 }
 
 struct ModelTriggerParts<'a> {
@@ -387,7 +396,7 @@ fn wrap_button_face(
     if kind != Kind::Model {
         button = button.expanded(open_here);
     }
-    if open_here && kind != Kind::Model {
+    if open_here && kind != Kind::Model && kind != Kind::Agent {
         button = button.fill(p.pressed).hover(Color::TRANSPARENT);
     }
     // Official wraps toolbar pickers in `<Tooltip placement="top">` with their shortcut keycaps,
@@ -423,7 +432,7 @@ fn wrap<S: PickerHost>(s: &S, p: &Pal, kind: Kind, current: &str, button: El) ->
 }
 
 #[inline(never)]
-fn agent_icon_face(p: &Pal, name: &str, open_here: bool) -> El {
+fn agent_icon_face(p: &Pal, paint: crate::patch_features::AgentPaint, name: &str, open_here: bool) -> El {
     let choose = opencode_i18n::t!("ui.promptInput.chooseAgent");
     let b = apply_trigger_label(el().key(Kind::Agent.key()).role("button"), choose, name)
         .expanded(open_here)
@@ -432,12 +441,13 @@ fn agent_icon_face(p: &Pal, name: &str, open_here: bool) -> El {
         .center()
         .motion(Spring::NONE)
         .focus_inset(p)
-        .child(icon(&ic::BRAIN, 16.0).color(if open_here { p.icon } else { p.icon_muted }))
+        .child(icon(&ic::BRAIN, 16.0).color(paint.ink))
         .press_on_down();
     if open_here {
-        b.fill(p.pressed)
+        b.fill(paint.open_fill(p))
     } else {
-        b.help(format!(
+        b.fill(paint.fill)
+        .help(format!(
             "{} ({name})",
             opencode_i18n::t!("ui.promptInput.chooseAgent")
         ))
@@ -448,9 +458,10 @@ fn agent_icon_face(p: &Pal, name: &str, open_here: bool) -> El {
 }
 
 /// The agent's picker folded to its mark; it still opens the agent list.
-pub fn agent_icon<S: PickerHost>(s: &S, p: &Pal, name: &str) -> El {
+pub fn agent_icon<S: PickerHost>(s: &S, p: &Pal, agent: &str) -> El {
     let open_here = s.pickers().open() == Some(Kind::Agent);
-    agent_icon_face(p, name, open_here)
+    let paint = crate::patch_features::agent_paint(p, agent_position(s, agent));
+    agent_icon_face(p, paint, &capitalize(agent), open_here)
         .on_press(|s: &mut S, tx: &mut Tx| open::<S>(s, Kind::Agent, tx))
 }
 
@@ -481,10 +492,10 @@ pub fn triggers<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
     let model = selected.model;
     let mut out = Vec::new();
     if s.picker_show_agent() {
-        out.push(trigger(
+        out.push(agent_trigger(
             s,
             p,
-            Kind::Agent,
+            &selected.agent,
             &capitalize(&selected.agent),
             p.muted,
             true,
@@ -614,7 +625,10 @@ fn picker_menu_width(kind: Kind, items: &[Item]) -> f32 {
     let hug = |gap: f32| {
         let label = items
             .iter()
-            .map(|i| rune::text::measure(&i.label, &[], crate::style::UI, None).0)
+            .map(|i| {
+                let lead = if kind == Kind::Agent { 18.0 + MENU.gap } else { 0.0 };
+                rune::text::measure(&i.label, &[], crate::style::UI, None).0 + lead
+            })
             .fold(0.0, f32::max);
         label + gap + pop::SLOT + MENU.pad_l + MENU.pad_r + 2.0 * MENU.inset
     };
@@ -722,7 +736,7 @@ pub fn picker<S: PickerHost>(s: &S, p: &Pal) -> El {
     let mut list = pop::List::new("picker-options", MENU);
     let mut footer: Option<El> = None;
     let mut group = "";
-    for item in &items {
+    for (index, item) in items.iter().enumerate() {
         let is_add = kind == Kind::Project && item.key == ADD_PROJECT_KEY;
         if !is_add && !item.group.is_empty() && item.group != group {
             let heading = if item.heading.is_empty() {
@@ -735,10 +749,15 @@ pub fn picker<S: PickerHost>(s: &S, p: &Pal) -> El {
         }
         let key = item.key.clone();
         let is_active = active.as_deref() == Some(key.as_str());
-        let lead = (!is_add && kind == Kind::Project)
-            .then(|| s.picker_project_lead(p, &item.key, &item.label))
-            .flatten();
-        let o = picker_item_opt(p, is_add, item, is_active, &selected, lead);
+        let agent = (kind == Kind::Agent && !is_add)
+            .then(|| crate::patch_features::agent_paint(p, index));
+        let lead = agent
+            .map(crate::patch_features::AgentPaint::tile)
+            .or_else(|| (!is_add && kind == Kind::Project).then(|| s.picker_project_lead(p, &item.key, &item.label)).flatten());
+        let mut o = picker_item_opt(p, is_add, item, is_active, &selected, lead);
+        if let Some(agent) = agent {
+            o = o.check_color(agent.fill);
+        }
         let hover_key = key.clone();
         let row = pop::option_tx(
             p,

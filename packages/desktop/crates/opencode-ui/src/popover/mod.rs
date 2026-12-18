@@ -316,6 +316,8 @@ pub struct Opt {
     /// Optional byte offset in `label` where the non-shrinking tail starts (`session-identity-header.tsx:404-407`),
     /// laying out `label[..at]` with `min-w-0 truncate` beside `label[at..]` in LTR order.
     pub middle_split: Option<usize>,
+    /// Optional checkmark ink override for a fork-colored picker row.
+    pub check_color: Option<Color>,
 }
 
 impl Opt {
@@ -325,7 +327,7 @@ impl Opt {
     }
 
     fn new_inner(key: String, label: String) -> Opt {
-        Opt { key, label, role: "menuitemradio", active: false, checked: false, lead: None, after: vec![], trailing: vec![], slides: false, danger: false, disabled: false, mark: None, medium: false, middle_split: None }
+        Opt { key, label, role: "menuitemradio", active: false, checked: false, lead: None, after: vec![], trailing: vec![], slides: false, danger: false, disabled: false, mark: None, medium: false, middle_split: None, check_color: None }
     }
     pub fn mark(mut self, r: Option<Range<usize>>) -> Opt { self.mark = r; self }
     pub fn medium(mut self, on: bool) -> Opt { self.medium = on; self }
@@ -336,6 +338,7 @@ impl Opt {
     pub fn active(mut self, on: bool) -> Opt { self.active = on; self }
     pub fn slides(mut self) -> Opt { self.slides = true; self }
     pub fn checked(mut self, on: bool) -> Opt { self.checked = on; self }
+    pub fn check_color(mut self, c: Color) -> Opt { self.check_color = Some(c); self }
     pub fn lead(mut self, e: El) -> Opt { self.lead = Some(e); self }
     pub fn after(mut self, e: El) -> Opt { self.after.push(e); self }
     pub fn trailing(mut self, e: El) -> Opt { self.trailing.push(e); self }
@@ -435,7 +438,7 @@ fn finish_option_row(p: &Pal, look: Look, r: El, o: Opt) -> El {
     };
     r.children(o.lead)
         .child(words)
-        .children(o.checked.then(|| icon(&ic::CHECK_SMALL, SLOT).key("check").color(p.icon)))
+        .children(o.checked.then(|| icon(&ic::CHECK_SMALL, SLOT).key("check").color(o.check_color.unwrap_or(p.icon))))
         .children(o.trailing)
 }
 

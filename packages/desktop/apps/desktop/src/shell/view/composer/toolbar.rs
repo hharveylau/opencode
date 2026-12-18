@@ -13,7 +13,6 @@ use opencode_i18n::t;
 
 use super::super::narrow::{self, Agent};
 use super::super::*;
-use super::picker_trigger;
 
 /// Pre-resolved toolbar model/agent metadata shared across `trailing()`, `items()`,
 /// `fold_for_mic()`, and `items_inner()` within one composer build so `s.selection()`,
@@ -302,8 +301,8 @@ fn items_inner(
     let effort_shows =
         meta.has_effort && fold.effort && (!m.default_effort || fold_with(m.effort_w) == fold);
     let agent = m.agent.as_deref().and_then(|name| match fold.agent {
-        Agent::Name => Some(picker_trigger(s, p, Kind::Agent, name, p.muted, fold.chevrons)),
-        Agent::Icon => Some(agent_icon(s, p, name)),
+        Agent::Name => Some(session_view::pickers::view::agent_trigger(s, p, &meta.selected.agent, name, p.muted, fold.chevrons)),
+        Agent::Icon => Some(agent_icon(s, p, &meta.selected.agent)),
         Agent::Gone => None,
     });
     let hidden = |el: El| crate::add_menu::shell_hidden(s, el);
@@ -438,6 +437,6 @@ fn folds(
     narrow::Toolbar::after(step)
 }
 
-fn agent_icon(s: &App, p: &Pal, name: &str) -> El {
-    session_view::pickers::view::agent_icon(s, p, name)
+fn agent_icon(s: &App, p: &Pal, agent: &str) -> El {
+    session_view::pickers::view::agent_icon(s, p, agent)
 }
